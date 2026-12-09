@@ -1,5 +1,7 @@
 # Drips Engineering Backlog — Kora App (#1 – #175)
 
+> The [current retained draft index](#current-retained-drafts) contains 0 unpublished drafts from #602–#636. The following overview and publication records describe earlier batches.
+
 > Current state for the latest batch: **20 published and removed**, **0 retained drafts**. All prior numbered full specifications have been reconciled and removed as already published or confirmed duplicates. See the reconciliation and new draft index at the end; earlier counts are historical.
 
 ### Repository
@@ -815,3 +817,151 @@ Draft references below are local identifiers. Each removal followed a successful
 ### Retained draft status
 
 None. All 20 drafts were confirmed published and removed.
+
+
+---
+
+## Retained draft index (#406–#505)
+
+**90 published and removed. The 10 unpublished drafts were later removed locally.** Local numbers remain reserved.
+
+| Local draft | GitHub issue |
+|---|---|
+| #406 | [#512](https://github.com/iam-mercy/kora-app/issues/512) |
+| #407 | [#513](https://github.com/iam-mercy/kora-app/issues/513) |
+| #408 | [#514](https://github.com/iam-mercy/kora-app/issues/514) |
+| #409 | [#515](https://github.com/iam-mercy/kora-app/issues/515) |
+| #410 | [#516](https://github.com/iam-mercy/kora-app/issues/516) |
+| #411 | [#517](https://github.com/iam-mercy/kora-app/issues/517) |
+| #412 | [#518](https://github.com/iam-mercy/kora-app/issues/518) |
+| #413 | [#519](https://github.com/iam-mercy/kora-app/issues/519) |
+| #414 | [#520](https://github.com/iam-mercy/kora-app/issues/520) |
+| #415 | [#521](https://github.com/iam-mercy/kora-app/issues/521) |
+| #416 | [#522](https://github.com/iam-mercy/kora-app/issues/522) |
+| #417 | [#523](https://github.com/iam-mercy/kora-app/issues/523) |
+| #418 | [#524](https://github.com/iam-mercy/kora-app/issues/524) |
+| #419 | [#525](https://github.com/iam-mercy/kora-app/issues/525) |
+| #421 | [#526](https://github.com/iam-mercy/kora-app/issues/526) |
+| #423 | [#527](https://github.com/iam-mercy/kora-app/issues/527) |
+| #424 | [#528](https://github.com/iam-mercy/kora-app/issues/528) |
+| #425 | [#529](https://github.com/iam-mercy/kora-app/issues/529) |
+| #426 | [#530](https://github.com/iam-mercy/kora-app/issues/530) |
+| #427 | [#531](https://github.com/iam-mercy/kora-app/issues/531) |
+| #428 | [#532](https://github.com/iam-mercy/kora-app/issues/532) |
+| #429 | [#533](https://github.com/iam-mercy/kora-app/issues/533) |
+| #430 | [#534](https://github.com/iam-mercy/kora-app/issues/534) |
+| #431 | [#535](https://github.com/iam-mercy/kora-app/issues/535) |
+| #432 | [#536](https://github.com/iam-mercy/kora-app/issues/536) |
+| #433 | [#537](https://github.com/iam-mercy/kora-app/issues/537) |
+| #434 | [#538](https://github.com/iam-mercy/kora-app/issues/538) |
+| #435 | [#539](https://github.com/iam-mercy/kora-app/issues/539) |
+| #436 | [#540](https://github.com/iam-mercy/kora-app/issues/540) |
+| #437 | [#541](https://github.com/iam-mercy/kora-app/issues/541) |
+| #438 | [#542](https://github.com/iam-mercy/kora-app/issues/542) |
+| #439 | [#543](https://github.com/iam-mercy/kora-app/issues/543) |
+| #441 | [#544](https://github.com/iam-mercy/kora-app/issues/544) |
+| #442 | [#545](https://github.com/iam-mercy/kora-app/issues/545) |
+| #443 | [#546](https://github.com/iam-mercy/kora-app/issues/546) |
+| #444 | [#547](https://github.com/iam-mercy/kora-app/issues/547) |
+| #445 | [#548](https://github.com/iam-mercy/kora-app/issues/548) |
+| #446 | [#549](https://github.com/iam-mercy/kora-app/issues/549) |
+| #447 | [#550](https://github.com/iam-mercy/kora-app/issues/550) |
+| #448 | [#551](https://github.com/iam-mercy/kora-app/issues/551) |
+| #449 | [#552](https://github.com/iam-mercy/kora-app/issues/552) |
+| #450 | [#553](https://github.com/iam-mercy/kora-app/issues/553) |
+| #451 | [#554](https://github.com/iam-mercy/kora-app/issues/554) |
+| #452 | [#555](https://github.com/iam-mercy/kora-app/issues/555) |
+| #453 | [#556](https://github.com/iam-mercy/kora-app/issues/556) |
+| #454 | [#557](https://github.com/iam-mercy/kora-app/issues/557) |
+| #455 | [#558](https://github.com/iam-mercy/kora-app/issues/558) |
+| #456 | [#559](https://github.com/iam-mercy/kora-app/issues/559) |
+| #457 | [#560](https://github.com/iam-mercy/kora-app/issues/560) |
+| #458 | [#561](https://github.com/iam-mercy/kora-app/issues/561) |
+| #459 | [#562](https://github.com/iam-mercy/kora-app/issues/562) |
+| #460 | [#563](https://github.com/iam-mercy/kora-app/issues/563) |
+| #461 | [#564](https://github.com/iam-mercy/kora-app/issues/564) |
+| #462 | [#565](https://github.com/iam-mercy/kora-app/issues/565) |
+| #463 | [#566](https://github.com/iam-mercy/kora-app/issues/566) |
+| #464 | [#567](https://github.com/iam-mercy/kora-app/issues/567) |
+| #465 | [#568](https://github.com/iam-mercy/kora-app/issues/568) |
+| #466 | [#569](https://github.com/iam-mercy/kora-app/issues/569) |
+| #467 | [#570](https://github.com/iam-mercy/kora-app/issues/570) |
+| #468 | [#571](https://github.com/iam-mercy/kora-app/issues/571) |
+| #469 | [#572](https://github.com/iam-mercy/kora-app/issues/572) |
+| #472 | [#573](https://github.com/iam-mercy/kora-app/issues/573) |
+| #475 | [#574](https://github.com/iam-mercy/kora-app/issues/574) |
+| #476 | [#575](https://github.com/iam-mercy/kora-app/issues/575) |
+| #477 | [#576](https://github.com/iam-mercy/kora-app/issues/576) |
+| #478 | [#577](https://github.com/iam-mercy/kora-app/issues/577) |
+| #479 | [#578](https://github.com/iam-mercy/kora-app/issues/578) |
+| #480 | [#579](https://github.com/iam-mercy/kora-app/issues/579) |
+| #481 | [#580](https://github.com/iam-mercy/kora-app/issues/580) |
+| #482 | [#581](https://github.com/iam-mercy/kora-app/issues/581) |
+| #483 | [#582](https://github.com/iam-mercy/kora-app/issues/582) |
+| #484 | [#583](https://github.com/iam-mercy/kora-app/issues/583) |
+| #485 | [#584](https://github.com/iam-mercy/kora-app/issues/584) |
+| #486 | [#585](https://github.com/iam-mercy/kora-app/issues/585) |
+| #487 | [#586](https://github.com/iam-mercy/kora-app/issues/586) |
+| #490 | [#587](https://github.com/iam-mercy/kora-app/issues/587) |
+| #491 | [#588](https://github.com/iam-mercy/kora-app/issues/588) |
+| #492 | [#589](https://github.com/iam-mercy/kora-app/issues/589) |
+| #494 | [#590](https://github.com/iam-mercy/kora-app/issues/590) |
+| #495 | [#591](https://github.com/iam-mercy/kora-app/issues/591) |
+| #496 | [#592](https://github.com/iam-mercy/kora-app/issues/592) |
+| #497 | [#593](https://github.com/iam-mercy/kora-app/issues/593) |
+| #498 | [#594](https://github.com/iam-mercy/kora-app/issues/594) |
+| #499 | [#595](https://github.com/iam-mercy/kora-app/issues/595) |
+| #500 | [#596](https://github.com/iam-mercy/kora-app/issues/596) |
+| #501 | [#597](https://github.com/iam-mercy/kora-app/issues/597) |
+| #502 | [#598](https://github.com/iam-mercy/kora-app/issues/598) |
+| #503 | [#599](https://github.com/iam-mercy/kora-app/issues/599) |
+| #504 | [#600](https://github.com/iam-mercy/kora-app/issues/600) |
+| #505 | [#601](https://github.com/iam-mercy/kora-app/issues/601) |
+
+| Local reference | Title | Labels | Priority |
+|---|---|---|---|
+
+---
+
+<a id="current-retained-drafts"></a>
+## Retained draft index (#602–#636)
+
+**35 published and removed. 0 retained.** Local numbers remain reserved.
+
+| Local draft | GitHub issue |
+|---|---|
+| #602 | [#602](https://github.com/iam-mercy/kora-app/issues/602) |
+| #603 | [#603](https://github.com/iam-mercy/kora-app/issues/603) |
+| #604 | [#604](https://github.com/iam-mercy/kora-app/issues/604) |
+| #605 | [#605](https://github.com/iam-mercy/kora-app/issues/605) |
+| #606 | [#606](https://github.com/iam-mercy/kora-app/issues/606) |
+| #607 | [#607](https://github.com/iam-mercy/kora-app/issues/607) |
+| #608 | [#608](https://github.com/iam-mercy/kora-app/issues/608) |
+| #609 | [#609](https://github.com/iam-mercy/kora-app/issues/609) |
+| #610 | [#610](https://github.com/iam-mercy/kora-app/issues/610) |
+| #611 | [#611](https://github.com/iam-mercy/kora-app/issues/611) |
+| #612 | [#612](https://github.com/iam-mercy/kora-app/issues/612) |
+| #613 | [#613](https://github.com/iam-mercy/kora-app/issues/613) |
+| #614 | [#614](https://github.com/iam-mercy/kora-app/issues/614) |
+| #615 | [#615](https://github.com/iam-mercy/kora-app/issues/615) |
+| #616 | [#616](https://github.com/iam-mercy/kora-app/issues/616) |
+| #617 | [#617](https://github.com/iam-mercy/kora-app/issues/617) |
+| #618 | [#618](https://github.com/iam-mercy/kora-app/issues/618) |
+| #619 | [#619](https://github.com/iam-mercy/kora-app/issues/619) |
+| #620 | [#620](https://github.com/iam-mercy/kora-app/issues/620) |
+| #621 | [#621](https://github.com/iam-mercy/kora-app/issues/621) |
+| #622 | [#622](https://github.com/iam-mercy/kora-app/issues/622) |
+| #623 | [#623](https://github.com/iam-mercy/kora-app/issues/623) |
+| #624 | [#624](https://github.com/iam-mercy/kora-app/issues/624) |
+| #625 | [#625](https://github.com/iam-mercy/kora-app/issues/625) |
+| #626 | [#626](https://github.com/iam-mercy/kora-app/issues/626) |
+| #627 | [#627](https://github.com/iam-mercy/kora-app/issues/627) |
+| #628 | [#628](https://github.com/iam-mercy/kora-app/issues/628) |
+| #629 | [#629](https://github.com/iam-mercy/kora-app/issues/629) |
+| #630 | [#630](https://github.com/iam-mercy/kora-app/issues/630) |
+| #631 | [#631](https://github.com/iam-mercy/kora-app/issues/631) |
+| #632 | [#632](https://github.com/iam-mercy/kora-app/issues/632) |
+| #633 | [#633](https://github.com/iam-mercy/kora-app/issues/633) |
+| #634 | [#634](https://github.com/iam-mercy/kora-app/issues/634) |
+| #635 | [#635](https://github.com/iam-mercy/kora-app/issues/635) |
+| #636 | [#636](https://github.com/iam-mercy/kora-app/issues/636) |

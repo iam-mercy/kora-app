@@ -23,6 +23,9 @@ contract KoraRegistry is Pausable {
     /// @notice Maximum page size for paginated record-type queries (issue #227).
     uint256 public constant MAX_PAGE_SIZE = 50;
 
+    /// @notice Maximum page size for owner, medical record, and veterinarian lists.
+    uint256 public constant MAX_PAGE_LIMIT = 100;
+
     // -------------------------------------------------------------------------
     // State
     // -------------------------------------------------------------------------
@@ -176,6 +179,10 @@ contract KoraRegistry is Pausable {
     event PetTransferCancelled(uint256 indexed petId, address indexed owner, address indexed pendingOwner);
 
     address public pendingAdmin;
+    // solhint-disable-next-line func-visibility
+    constructor() {
+        admin = msg.sender;
+    }
 
     // -------------------------------------------------------------------------
     // Modifiers

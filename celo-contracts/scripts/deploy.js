@@ -1,5 +1,4 @@
 const hre = require("hardhat");
-const fs = require("fs");
 const { recordDeployment } = require("./lib/deployment-record");
 const path = require("path");
 
@@ -13,9 +12,6 @@ async function main() {
   console.log(`Network: ${hre.network.name}`);
 
   const deploymentsDir = path.join(__dirname, "..", "deployments");
-  if (!fs.existsSync(deploymentsDir)) {
-    fs.mkdirSync(deploymentsDir, { recursive: true });
-  }
 
   const { recordPath } = recordDeployment(deploymentsDir, {
     address,

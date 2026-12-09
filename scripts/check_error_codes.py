@@ -43,6 +43,88 @@ ANCHOR_RE = re.compile(r"<!--\s*check-error-codes:\s*enum=(\w+)\s+file=(\S+)\s*-
 SECTION_END_RE = re.compile(r"^#{1,3}\s|<!--\s*check-error-codes:", re.MULTILINE)
 
 
+SEED_ANCHOR_RE = re.compile(r"<!--\s*check-error-codes:\s*seed-messages\s*-->")
+SEED_FN = "initialize_error_messages"
+SEED_LANGUAGES = ("en", "es")
+SEED_TUPLE_RE = re.compile(r'\(\s*(\d+)\s*,\s*"((?:[^"\\]|\\[\s\S])*)"\s*\)')
+RAW_SEED_RE = re.compile(r'\(\s*\d+\s*,\s*b?r#*"')
+SIMPLE_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", "0": "\0", "'": "'", '"': '"'}
+
+
+class UnsupportedLiteral(ValueError):
+    pass
+
+
+def line_of(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+def decode_rust_string(raw: str) -> str:
+    """Decode the body of a normal Rust string literal (without the quotes)."""
+    out: list[str] = []
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        i += 1
+        esc = raw[i] if i < len(raw) else ""
+        if esc in SIMPLE_ESCAPES:
+            out.append(SIMPLE_ESCAPES[esc])
+            i += 1
+        elif esc == "x" and re.fullmatch(r"[0-7][0-9a-fA-F]", raw[i + 1 : i + 3]):
+            out.append(chr(int(raw[i + 1 : i + 3], 16)))
+            i += 3
+        elif esc == "u" and (m := re.match(r"\{([0-9a-fA-F_]{1,13})\}", raw[i + 1 :])):
+            out.append(chr(int(m.group(1).replace("_", ""), 16)))
+            i += 1 + m.end()
+        elif esc in ("\n", "\r"):
+            # Line continuation: drop the newline and leading whitespace of the next line.
+            i += 1
+            while i < len(raw) and raw[i] in " \t\r\n":
+                i += 1
+        else:
+            raise UnsupportedLiteral(f"unsupported escape sequence '\\{esc}'")
+    return "".join(out)
+
+
+def function_body(text: str, name: str) -> tuple[int, str] | None:
+    """Return (offset, body) of the balanced `{...}` body of `fn name`."""
+    m = re.search(rf"\bfn\s+{re.escape(name)}\b", text)
+    if not m:
+        return None
+    i = text.find("{", m.end())
+    if i < 0:
+        return None
+    start, depth, n = i, 0, len(text)
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+        elif c == "'" and (cm := re.match(r"'(?:\\.[^']*|[^'\\])'", text[i:])):
+            i += cm.end() - 1
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return start, text[start + 1 : i]
+        i += 1
+    return None
+
+
 def parse_sources(sources: list[Path]) -> dict[tuple[str, str], list[tuple[int, str]]]:
     """Return {(enum_name, file): [(discriminant, variant), ...]} in source order.
 
@@ -62,17 +144,69 @@ def parse_sources(sources: list[Path]) -> dict[tuple[str, str], list[tuple[int, 
     return enums
 
 
-def parse_document(doc: Path) -> dict[tuple[str, str], list[tuple[int, str]]]:
-    """Return {(enum_name, file): [(discriminant, variant), ...]} per anchored table."""
+def parse_document(doc: Path, problems: list[str]):
+    """Read enum tables and the optional seeded-message table."""
     text = doc.read_text(encoding="utf-8")
-    tables: dict[tuple[str, str], list[tuple[int, str]]] = {}
+    tables = {}
     for match in ANCHOR_RE.finditer(text):
+        key = (match.group(1), match.group(2))
+        if key in tables:
+            line = line_of(text, match.start())
+            problems.append(
+                f"{doc.name}:{line}: duplicate enum anchor {key[0]} ({key[1]}); "
+                f"first anchor is at line {tables[key][0]}"
+            )
+            continue
         end = SECTION_END_RE.search(text, match.end())
         section = text[match.end() : end.start() if end else len(text)]
-        tables[(match.group(1), match.group(2))] = [
+        tables[key] = (line_of(text, match.start()), [
             (int(code), variant) for code, variant in ROW_RE.findall(section)
-        ]
-    return tables
+        ])
+
+    seeds = None
+    seed_anchor_line = None
+    lines = text.splitlines()
+    for idx, line in enumerate(lines):
+        if not SEED_ANCHOR_RE.search(line):
+            continue
+        if seed_anchor_line is not None:
+            problems.append(
+                f"{doc.name}:{idx + 1}: duplicate seed-messages anchor; "
+                f"first anchor is at line {seed_anchor_line}"
+            )
+            continue
+        seed_anchor_line = idx + 1
+        seeds = {}
+        for row_line, cells in table_rows(lines, idx):
+            if len(cells) < 3:
+                continue
+            key = (int(cells[0]), cells[1].strip("`"))
+            if key in seeds:
+                problems.append(
+                    f"{doc.name}:{row_line}: duplicate seeded message key {key}; "
+                    f"first row is at line {seeds[key][0]}"
+                )
+                continue
+            seeds[key] = (row_line, cells[2])
+    return tables, seeds
+
+
+def table_rows(lines: list[str], anchor_idx: int) -> list[tuple[int, list[str]]]:
+    """Return (line_number, cells) for data rows following an anchor.
+
+    Rows are collected until the next anchor or a `##`/`###` heading, so an enum
+    table may be split under `####` sub-headings.
+    """
+    rows: list[tuple[int, list[str]]] = []
+    for i in range(anchor_idx + 1, len(lines)):
+        line = lines[i].strip()
+        if line.startswith("<!--") or re.match(r"#{1,3}\s", line) or line == "---":
+            break
+        if line.startswith("|"):
+            cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line)[1:-1]]
+            if cells and cells[0].isdigit():
+                rows.append((i + 1, cells))
+    return rows
 
 
 def find_duplicates(pairs: list[tuple[int, str]]) -> list[str]:
@@ -142,12 +276,13 @@ def check(
 
     problems: list[str] = []
     enums = parse_sources(sources)
-    tables = parse_document(doc)
+    tables, doc_seeds = parse_document(doc, problems)
 
     if not enums:
         problems.append("no #[contracterror] enums found in the contract sources")
         return problems
 
+    matched = set()
     for (name, file), pairs in sorted(enums.items()):
         for problem in find_duplicates(pairs):
             problems.append(f"{name} in {file}: {problem} in the contract source")
@@ -159,7 +294,8 @@ def check(
             problems.append(f"{doc.name} has no anchor for {name} ({file})")
             continue
 
-        rows = tables[key]
+        matched.add(key)
+        _, rows = tables[key]
         for problem in find_duplicates(rows):
             problems.append(f"{name} table in {doc.name}: {problem}")
 
@@ -172,6 +308,23 @@ def check(
                 problems.append(
                     f"{name} discriminant {code} is {variant} in the contract "
                     f"but {documented_variant} in {doc.name}"
+                )
+        for code in sorted(set(documented) - {code for code, _ in pairs}):
+            problems.append(f"{name} code {code} is documented but not in the contract")
+
+    for name, file in sorted(tables.keys() - matched):
+        line, _ = tables[(name, file)]
+        problems.append(f"{doc.name}:{line}: no enum {name} found in {file}")
+
+    if doc_seeds is not None:
+        src_seeds = seeded_messages(seed_source, problems)
+        for key, (line, message) in sorted(src_seeds.items()):
+            if key not in doc_seeds:
+                problems.append(f"seeded message {key} is missing from {doc.name}")
+            elif doc_seeds[key][1] != message:
+                problems.append(
+                    f"seeded message {key} is {message!r} in the contract "
+                    f"but {doc_seeds[key][1]!r} in {doc.name}:{doc_seeds[key][0]}"
                 )
         for key, (line, _) in sorted(doc_seeds.items()):
             if key not in src_seeds:

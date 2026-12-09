@@ -178,9 +178,6 @@ pub const MAX_REJECTION_REASON_LEN: u32 = 256;
 /// Maximum length for a waiver reason string (Issue #245).
 pub const MAX_WAIVER_REASON_LEN: u32 = 256;
 
-/// Maximum adoption waiting period in days (Issue #244).
-pub const MAX_ADOPTION_WAITING_PERIOD_DAYS: u32 = 365;
-
 /// Maximum limit for list pagination (Issue #242).
 pub const MAX_PAGINATION_LIMIT: u32 = 1000;
 
@@ -1688,9 +1685,9 @@ impl PetOwnershipContract {
         }
 
         let clamped_limit = limit.min(crate::MAX_PAGINATION_LIMIT);
-        let end = ((offset + clamped_limit as u64).min(total)) as usize;
+        let end = (offset + u64::from(clamped_limit)).min(total) as u32;
 
-        all_pets.slice(offset as usize..end)
+        all_pets.slice(offset as u32..end)
     }
 
     /// Return paginated chain-of-custody log for `pet_id` in chronological order.
@@ -1709,9 +1706,9 @@ impl PetOwnershipContract {
         }
 
         let clamped_limit = limit.min(crate::MAX_PAGINATION_LIMIT);
-        let end = ((offset + clamped_limit as u64).min(total)) as usize;
+        let end = (offset + u64::from(clamped_limit)).min(total) as u32;
 
-        full_chain.slice(offset as usize..end)
+        full_chain.slice(offset as u32..end)
     }
 
     pub fn has_pending_transfer(env: Env, pet_id: u64) -> bool {
