@@ -73,3 +73,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-438 -->
 - #438: Subscription expiry must free capacity without deleting live matches
+
+<!-- handsoff-issue-564 -->
+- #564: Keep an existing adoption pet intact on duplicate creation
