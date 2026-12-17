@@ -76,3 +76,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-470 -->
 - #470: Repair the interrupted ingredient-count guard in add_nutrition_plan
+
+<!-- handsoff-issue-557 -->
+- #557: Expose the effective waiting period for a species
