@@ -37,6 +37,21 @@ fn mirror_pet_into_instance_storage(env: &Env, contract_id: &Address, pet_id: u6
     });
 }
 
+fn register_pet(env: &Env, client: &KoraContractClient, owner: &Address) -> u64 {
+    client.register_pet(
+        owner,
+        &String::from_str(env, "Max"),
+        &String::from_str(env, "2019-06-15"),
+        &Gender::Male,
+        &Species::Dog,
+        &String::from_str(env, "Beagle"),
+        &String::from_str(env, "Tricolor"),
+        &20u32,
+        &None,
+        &PrivacyLevel::Public,
+    )
+}
+
 fn setup() -> (Env, KoraContractClient<'static>, Address, Address, u64) {
     let env = Env::default();
     env.mock_all_auths();
@@ -58,18 +73,7 @@ fn setup() -> (Env, KoraContractClient<'static>, Address, Address, u64) {
     client.verify_groomer(&admin, &groomer);
 
     let owner = Address::generate(&env);
-    let pet_id = client.register_pet(
-        &owner,
-        &String::from_str(&env, "Max"),
-        &String::from_str(&env, "2019-06-15"),
-        &Gender::Male,
-        &Species::Dog,
-        &String::from_str(&env, "Beagle"),
-        &String::from_str(&env, "Tricolor"),
-        &20u32,
-        &None,
-        &PrivacyLevel::Public,
-    );
+    let pet_id = register_pet(&env, &client, &owner);
     mirror_pet_into_instance_storage(&env, &contract_id, pet_id);
 
     (env, client, groomer, owner, pet_id)
@@ -209,4 +213,80 @@ fn test_booking_one_second_past_90_day_limit_rejected() {
         Err(Ok(invalid_input())),
         "Booking one second past the 90-day limit must be rejected"
     );
+}
+
+#[test]
+fn grooming_count_tracks_generated_records() {
+    let (env, client, groomer, owner, pet) = setup();
+    let other = register_pet(&env, &client, &owner);
+    assert_eq!(client.get_grooming_count(&other), 0);
+    let label = String::from_str(&env, "Trim");
+    let schedule = client.create_grooming_schedule(
+        &pet,
+        &crate::GroomingFrequency::Weekly,
+        &NOW,
+        &(NOW + 90 * 86400),
+        &label,
+        &label,
+        &10,
+    );
+    assert_eq!(client.get_grooming_count(&pet), 4);
+    assert_ne!(client.advance_schedule(&owner, &schedule), 0);
+    assert_eq!(client.get_grooming_count(&pet), 5);
+    client.book_grooming_slot(&groomer, &(NOW + 900), &15, &pet, &owner);
+    assert_eq!(client.get_grooming_count(&pet), 5);
+    assert!(client.cancel_grooming_schedule(&schedule));
+    assert_eq!(client.get_grooming_count(&pet), 5);
+    assert_eq!(client.get_grooming_count(&other), 0);
+}
+
+#[test]
+fn booking_window_includes_both_endpoints() {
+    let (env, client, groomer, owner, pet) = setup();
+    for offset in [900, 1800, 2700, 3600] {
+        client.book_grooming_slot(&groomer, &(NOW + offset), &15, &pet, &owner);
+    }
+    env.ledger().with_mut(|l| l.timestamp = NOW + 1800);
+    let page = |cursor| {
+        client.get_groomer_slots_window(&groomer, &(NOW + 1800), &(NOW + 2700), &cursor, &2)
+    };
+    let (first, next) = page(0);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first.first().unwrap().start_time, NOW + 1800);
+    let (last, next) = page(next.unwrap());
+    assert_eq!(last.len(), 1);
+    assert_eq!(last.first().unwrap().start_time, NOW + 2700);
+    assert_eq!(next, None);
+}
+
+#[test]
+fn diet_pages_reconstruct_each_pets_history() {
+    let (env, client, _, owner, pet) = setup();
+    let other = register_pet(&env, &client, &owner);
+    let food = String::from_str(&env, "Kibble");
+    let empty = soroban_sdk::Vec::new(&env);
+    let add = |id, calories| {
+        client.set_diet_plan(&id, &food, &food, &food, &calories, &1200, &empty, &empty)
+    };
+    for i in 0..51 {
+        assert!(add(pet, 300 + i));
+        if i == 1 {
+            assert!(add(other, 500));
+        }
+    }
+    let (mut plans, next) = client.get_diet_history_page(&pet, &0, &u32::MAX);
+    assert_eq!(plans.len(), 50);
+    let (tail, done) = client.get_diet_history_page(&pet, &next.unwrap(), &2);
+    plans.append(&tail);
+    assert_eq!(plans, client.get_diet_history(&pet));
+    assert_eq!(done, None);
+    assert_eq!(
+        client.get_diet_history_page(&other, &0, &2).0,
+        client.get_diet_history(&other)
+    );
+    for (cursor, limit) in [(0, 0), (51, 2), (u64::MAX, 2)] {
+        let (page, next) = client.get_diet_history_page(&pet, &cursor, &limit);
+        assert!(page.is_empty());
+        assert_eq!(next, None);
+    }
 }

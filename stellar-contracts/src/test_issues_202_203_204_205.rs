@@ -237,3 +237,27 @@ fn test_verified_vets_index_and_benchmark() {
         assert_ne!(after_revoke.get(i).unwrap().address, revoked_addr);
     }
 }
+
+#[test]
+fn repeat_registration_preserves_owner_metadata() {
+    let (env, client, _, owner) = setup_env();
+    let first = String::from_str(&env, "Alice");
+    client.register_pet_owner(&owner, &first, &first, &first);
+    let key = crate::DataKey::PetOwner(owner.clone());
+    let before = env.as_contract(&client.address, || {
+        let mut profile: crate::PetOwner = env.storage().instance().get(&key).unwrap();
+        profile.privacy_level = PrivacyLevel::Private;
+        env.storage().instance().set(&key, &profile);
+        profile
+    });
+    env.ledger().with_mut(|l| l.timestamp += 100);
+    let second = String::from_str(&env, "Bob");
+    client.register_pet_owner(&owner, &second, &second, &second);
+    let after: crate::PetOwner = env.as_contract(&client.address, || {
+        env.storage().instance().get(&key).unwrap()
+    });
+    assert_eq!(after.created_at, before.created_at);
+    assert_eq!(after.updated_at, before.updated_at);
+    assert_eq!(after.privacy_level, PrivacyLevel::Private);
+    assert_eq!(after.encrypted_name, before.encrypted_name);
+}
