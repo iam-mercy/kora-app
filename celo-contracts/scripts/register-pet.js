@@ -2,6 +2,7 @@ const hre = require("hardhat");
 const { validateContractAddress, assertContractDeployed } = require("./lib/registration");
 
 // Usage: CONTRACT_ADDRESS=0x... PET_NAME=Rex PET_SPECIES=Dog PET_BREED=Labrador PET_BIRTHDAY=2020-01-01 npx hardhat run scripts/register-pet.js --network <alfajores|celo|hardhat>
+// Set OUTPUT_FORMAT=json to emit a single machine-readable JSON result on stdout.
 function findPetRegisteredEvent(receipt, registry) {
   const registryAddress = String(registry.target).toLowerCase();
   return receipt.logs
@@ -16,7 +17,12 @@ function findPetRegisteredEvent(receipt, registry) {
     .find((parsed) => parsed && parsed.name === "PetRegistered");
 }
 
+function isJsonOutput() {
+  return String(process.env.OUTPUT_FORMAT || "").toLowerCase() === "json";
+}
+
 async function main() {
+  const jsonOutput = isJsonOutput();
   const contractAddress = validateContractAddress(process.env.CONTRACT_ADDRESS);
 
   const pet = {
@@ -36,7 +42,9 @@ async function main() {
     );
   }
 
-  console.log("Registering pet with parameters:", pet);
+  if (!jsonOutput) {
+    console.log("Registering pet with parameters:", pet);
+  }
 
   await assertContractDeployed(hre.ethers.provider, contractAddress, hre.network.name);
 
@@ -51,7 +59,16 @@ async function main() {
     throw new Error("PetRegistered event not found in transaction receipt");
   }
 
-  console.log(`Pet registered with petId: ${event.args.petId}`);
+  if (jsonOutput) {
+    console.log(
+      JSON.stringify({
+        petId: event.args.petId.toString(),
+        transactionHash: receipt.hash || tx.hash,
+      })
+    );
+  } else {
+    console.log(`Pet registered with petId: ${event.args.petId}`);
+  }
 }
 
 if (require.main === module) {

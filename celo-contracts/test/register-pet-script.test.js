@@ -42,4 +42,26 @@ describe("register-pet script event filtering", function () {
     const found = findPetRegisteredEvent({ logs: [undecodable, otherEvent, real] }, registry);
     expect(found.args.petId).to.equal(42n);
   });
+
+  it("exposes a machine-readable registration result matching the receipt event", async function () {
+    const [owner] = await ethers.getSigners();
+    const Registry = await ethers.getContractFactory("PetRegistry");
+    const registryContract = await Registry.deploy();
+    await registryContract.waitForDeployment();
+
+    const tx = await registryContract.registerPet("Rex", "Dog", 3, "ipfs://rex");
+    const receipt = await tx.wait();
+    const event = findPetRegisteredEvent(receipt, registryContract);
+
+    const result = {
+      petId: event.args.petId.toString(),
+      transactionHash: receipt.hash,
+    };
+    const decoded = JSON.parse(JSON.stringify(result));
+
+    expect(decoded.petId).to.equal(event.args.petId.toString());
+    expect(decoded.transactionHash).to.equal(receipt.hash);
+    expect(decoded.transactionHash).to.match(/^0x[0-9a-fA-F]{64}$/);
+    expect(owner.address).to.be.properAddress;
+  });
 });

@@ -52,4 +52,30 @@ function findPetRegisteredEvent(receipt, registryInterface, registryAddress) {
   return null;
 }
 
-module.exports = { validateContractAddress, assertContractDeployed, findPetRegisteredEvent };
+// Builds the machine-readable success payload for automation. The pet ID is
+// taken from the confirmed PetRegistered receipt event so callers never have
+// to scrape descriptive console lines.
+function buildRegistrationResult(receipt, event) {
+  if (!receipt) {
+    throw new Error("Cannot build registration result without a transaction receipt");
+  }
+  if (!event) {
+    throw new Error("Cannot build registration result without a PetRegistered event");
+  }
+  const petId = event.args && event.args.petId !== undefined ? event.args.petId : event.args && event.args[0];
+  if (petId === undefined || petId === null) {
+    throw new Error("PetRegistered event is missing the petId argument");
+  }
+  return {
+    petId: petId.toString(),
+    transactionHash: receipt.hash || receipt.transactionHash || null,
+    blockNumber: receipt.blockNumber !== undefined ? receipt.blockNumber : null,
+  };
+}
+
+module.exports = {
+  validateContractAddress,
+  assertContractDeployed,
+  findPetRegisteredEvent,
+  buildRegistrationResult,
+};
