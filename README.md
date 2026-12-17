@@ -79,3 +79,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-561 -->
 - #561: Verify that changing the default leaves existing adoption deadlines fixed
+
+<!-- handsoff-issue-562 -->
+- #562: Emit an event for changes to species adoption overrides
