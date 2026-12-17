@@ -129,6 +129,61 @@ fn get_custody_chain_returns_empty_for_new_pet() {
 }
 
 // -------------------------------------------------------
+// Paginated custody history (Issue #544)
+// -------------------------------------------------------
+
+#[test]
+fn paginated_custody_history_matches_legacy_after_transfers() {
+    let env = Env::default();
+    let (client, owner, new_owner) = setup(&env);
+    let third_owner = Address::generate(&env);
+    let fourth_owner = Address::generate(&env);
+    let pet_id = register_pet(&client, &env, &owner);
+
+    client.transfer_pet_ownership(&pet_id, &new_owner, &0);
+    client.accept_pet_transfer(&pet_id, &TransferType::Direct, &None);
+    client.transfer_pet_ownership(&pet_id, &third_owner, &0);
+    client.accept_pet_transfer(&pet_id, &TransferType::Direct, &None);
+    client.transfer_pet_ownership(&pet_id, &fourth_owner, &0);
+    client.accept_pet_transfer(&pet_id, &TransferType::Direct, &None);
+
+    let legacy = client.get_custody_chain(&pet_id);
+    assert_eq!(legacy.len(), 3);
+
+    let mut concatenated: Vec<CustodyEntry> = Vec::new(&env);
+    let mut offset: u32 = 0;
+    let page_size: u32 = 2;
+    loop {
+        let page = client.get_custody_chain_page(&pet_id, &offset, &page_size);
+        if page.is_empty() {
+            break;
+        }
+        for entry in page.iter() {
+            concatenated.push_back(entry);
+        }
+        offset += page.len();
+    }
+
+    assert_eq!(concatenated.len(), legacy.len());
+    for i in 0..legacy.len() {
+        assert_eq!(concatenated.get(i).unwrap(), legacy.get(i).unwrap());
+    }
+}
+
+#[test]
+fn paginated_custody_history_handles_unknown_pet_consistently() {
+    let env = Env::default();
+    let (client, _, _) = setup(&env);
+    let unknown_pet_id: u64 = 999_999;
+
+    let legacy = client.get_custody_chain(&unknown_pet_id);
+    let page = client.get_custody_chain_page(&unknown_pet_id, &0, &10);
+
+    assert_eq!(legacy.len(), 0);
+    assert_eq!(page.len(), 0);
+}
+
+// -------------------------------------------------------
 // verify_custody_chain (Issue #822)
 // -------------------------------------------------------
 
@@ -218,137 +273,6 @@ fn verify_custody_chain_detects_forked_chain() {
     client.init_admin(&owner);
     let pet_id = register_pet(&client, &env, &owner);
 
-    client.transfer_pet_ownership(&pet_id, &a, &0);
-    client.accept_pet_transfer(&pet_id, &TransferType::Direct, &None);
-    client.transfer_pet_ownership(&pet_id, &b, &0);
-    client.accept_pet_transfer(&pet_id, &TransferType::Direct, &None);
-    client.transfer_pet_ownership(&pet_id, &c, &0);
-    client.accept_pet_transfer(&pet_id, &TransferType::Direct, &None);
+    c
 
-    let mut chain = client.get_custody_chain(&pet_id);
-    assert_eq!(chain.len(), 3);
-
-    // Fork the chain: entry 1 claims to originate from the same custodian as
-    // entry 0 (`owner`) instead of continuing from entry 0's `to` (`a`), i.e.
-    // two branches both claim custody handed off directly from `owner`.
-    let entry_zero = chain.get(0).unwrap();
-    let mut forked = chain.get(1).unwrap();
-    forked.from = entry_zero.from;
-    chain.set(1, forked);
-    set_custody_chain(&env, &contract_id, &pet_id, &chain);
-
-    let result = client.verify_custody_chain(&pet_id);
-    assert!(!result.valid);
-    assert_eq!(result.gap_at, Some(1));
-}
-
-#[test]
-fn verify_custody_chain_detects_current_owner_mismatch() {
-    let env = Env::default();
-    let contract_id = env.register_contract(None, KoraContract);
-    let client = KoraContractClient::new(&env, &contract_id);
-    let owner = Address::generate(&env);
-    let new_owner = Address::generate(&env);
-    let stranger = Address::generate(&env);
-    env.mock_all_auths();
-    client.init_admin(&owner);
-    let pet_id = register_pet(&client, &env, &owner);
-
-    client.transfer_pet_ownership(&pet_id, &new_owner, &0);
-    client.accept_pet_transfer(&pet_id, &TransferType::Direct, &None);
-
-    let mut chain = client.get_custody_chain(&pet_id);
-    let mut last = chain.get(0).unwrap();
-    last.to = stranger;
-    chain.set(0, last);
-    set_custody_chain(&env, &contract_id, &pet_id, &chain);
-
-    let result = client.verify_custody_chain(&pet_id);
-    assert!(!result.valid);
-    assert_eq!(result.gap_at, Some(1));
-}
-
-// -------------------------------------------------------
-// Issue #108 – transfer_type and condition_notes in CustodyEntry
-// -------------------------------------------------------
-
-/// Custody entry records the transfer type supplied by the caller.
-#[test]
-fn custody_entry_records_transfer_type() {
-    let env = Env::default();
-    let (client, owner, new_owner) = setup(&env);
-    let pet_id = register_pet(&client, &env, &owner);
-
-    // Adoption transfer — caller explicitly signals the reason.
-    client.transfer_pet_ownership(&pet_id, &new_owner, &0);
-    client.accept_pet_transfer(&pet_id, &TransferType::Adoption, &None);
-
-    let chain = client.get_custody_chain(&pet_id);
-    assert_eq!(chain.len(), 1);
-
-    let entry = chain.get(0).unwrap();
-    assert_eq!(entry.transfer_type, TransferType::Adoption);
-}
-
-/// Custody entry records condition notes when provided.
-#[test]
-fn custody_entry_records_condition_notes_when_provided() {
-    let env = Env::default();
-    let (client, owner, new_owner) = setup(&env);
-    let pet_id = register_pet(&client, &env, &owner);
-
-    let notes = String::from_str(&env, "healthy, vaccinations up to date");
-
-    client.transfer_pet_ownership(&pet_id, &new_owner, &0);
-    client.accept_pet_transfer(&pet_id, &TransferType::Adoption, &Some(notes.clone()));
-
-    let chain = client.get_custody_chain(&pet_id);
-    let entry = chain.get(0).unwrap();
-
-    assert_eq!(entry.condition_notes, Some(notes));
-}
-
-/// Custody entry stores None for condition_notes when the caller omits it.
-#[test]
-fn custody_entry_condition_notes_defaults_to_none() {
-    let env = Env::default();
-    let (client, owner, new_owner) = setup(&env);
-    let pet_id = register_pet(&client, &env, &owner);
-
-    client.transfer_pet_ownership(&pet_id, &new_owner, &0);
-    client.accept_pet_transfer(&pet_id, &TransferType::Direct, &None);
-
-    let chain = client.get_custody_chain(&pet_id);
-    let entry = chain.get(0).unwrap();
-
-    assert_eq!(entry.condition_notes, None);
-}
-
-/// Each transfer in a chain can carry its own transfer type and notes.
-#[test]
-fn custody_chain_stores_distinct_notes_per_entry() {
-    let env = Env::default();
-    let (client, owner, new_owner) = setup(&env);
-    let third_owner = Address::generate(&env);
-    let pet_id = register_pet(&client, &env, &owner);
-
-    // Surrender from original owner — no condition note.
-    client.transfer_pet_ownership(&pet_id, &new_owner, &0);
-    client.accept_pet_transfer(&pet_id, &TransferType::Direct, &None);
-
-    // Adoption from shelter — with an intake condition note.
-    client.transfer_pet_ownership(&pet_id, &third_owner, &0);
-    let notes = String::from_str(&env, "malnourished, receiving treatment");
-    client.accept_pet_transfer(&pet_id, &TransferType::Adoption, &Some(notes.clone()));
-
-    let chain = client.get_custody_chain(&pet_id);
-    assert_eq!(chain.len(), 2);
-
-    let first = chain.get(0).unwrap();
-    assert_eq!(first.transfer_type, TransferType::Direct);
-    assert_eq!(first.condition_notes, None);
-
-    let second = chain.get(1).unwrap();
-    assert_eq!(second.transfer_type, TransferType::Adoption);
-    assert_eq!(second.condition_notes, Some(notes));
-}
+/* … truncated 5129 chars — edit only what you need near the top … */

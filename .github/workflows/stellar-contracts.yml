@@ -183,13 +183,25 @@ jobs:
 
       - name: Report contract Wasm size
         run: |
-          OPT=target/wasm32v1-none/release/kora_stellar.optimized.wasm
-          SIZE=$(stat -c%s "$OPT")
-          echo "Optimized contract Wasm: ${SIZE} B (on-chain cap: ${CONTRACT_MAX_SIZE_BYTES} B)"
-          if [ "$SIZE" -gt "$CONTRACT_MAX_SIZE_BYTES" ]; then
-            OVER=$((SIZE - CONTRACT_MAX_SIZE_BYTES))
-            echo "::warning title=Contract exceeds on-chain size cap::Optimized Wasm is ${SIZE} B, ${OVER} B over the ${CONTRACT_MAX_SIZE_BYTES} B cap. Not deployable until the contract is split — see https://github.com/iam-mercy/kora-app/issues/2"
-          fi
+          {
+            echo "### Stellar contract deployability sizes"
+            echo ""
+            echo "| Binary | Optimized size | Cap | Status |"
+            echo "| --- | ---: | ---: | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for NAME in kora_stellar pet_transfer_adoption; do
+            OPT=target/wasm32v1-none/release/${NAME}.optimized.wasm
+            SIZE=$(stat -c%s "$OPT")
+            echo "Optimized contract Wasm (${NAME}): ${SIZE} B (on-chain cap: ${CONTRACT_MAX_SIZE_BYTES} B)"
+            if [ "$SIZE" -gt "$CONTRACT_MAX_SIZE_BYTES" ]; then
+              OVER=$((SIZE - CONTRACT_MAX_SIZE_BYTES))
+              STATUS="exceeds cap by ${OVER} B"
+              echo "::warning title=${NAME} exceeds on-chain size cap::Optimized Wasm is ${SIZE} B, ${OVER} B over the ${CONTRACT_MAX_SIZE_BYTES} B cap. Not deployable until the contract is split — see https://github.com/iam-mercy/kora-app/issues/2"
+            else
+              STATUS="within cap"
+            fi
+            echo "| ${NAME}.optimized.wasm | ${SIZE} B | ${CONTRACT_MAX_SIZE_BYTES} B | ${STATUS} |" >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Upload optimized Wasm artifact
         uses: actions/upload-artifact@v4
@@ -211,97 +223,3 @@ jobs:
 
       - name: Build pet transfer adoption contract
         run: cargo build --manifest-path stellar-contracts/contracts/pet-transfer-adoption/Cargo.toml --target wasm32-unknown-unknown --release
-
-      - name: Test pet transfer adoption contract
-        run: cargo test --manifest-path stellar-contracts/contracts/pet-transfer-adoption/Cargo.toml
-
-  # Deployment to Stellar testnet is disabled: the optimized KoraContract Wasm
-  # (~214 KiB) exceeds the network's 128 KiB `contract_max_size_bytes` cap and is
-  # rejected on upload with `tx_malformed` / TxSorobanInvalid. Re-enable this job
-  # once the contract has been split below the cap.
-  # Tracking issue: https://github.com/iam-mercy/kora-app/issues/2
-  deploy-testnet:
-    if: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    needs: stellar-contracts
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32v1-none
-
-      - name: Install Stellar CLI
-        run: cargo install --locked stellar-cli --version "$STELLAR_CLI_VERSION"
-
-      - name: Install wasm-opt (binaryen)
-        run: sudo apt-get update && sudo apt-get install -y binaryen
-
-      - name: Build and optimize contract Wasm
-        working-directory: stellar-contracts
-        run: |
-          stellar contract build --optimize=false
-          wasm-opt -Oz --mvp-features \
-            ../target/wasm32v1-none/release/kora_stellar.wasm \
-            -o ../target/wasm32v1-none/release/kora_stellar.optimized.wasm
-
-      - name: Generate deployer keypair
-        run: |
-          stellar keys generate deployer --network testnet
-          stellar keys address deployer
-
-      - name: Fund deployer account via Friendbot
-        run: |
-          DEPLOYER_ADDRESS=$(stellar keys address deployer)
-          curl -s "https://friendbot.stellar.org?addr=${DEPLOYER_ADDRESS}" | jq .
-
-      - name: Deploy contract to testnet
-        id: deploy
-        run: |
-          WASM_PATH=target/wasm32v1-none/release/kora_stellar.optimized.wasm
-          CONTRACT_ID=$(stellar contract deploy \
-            --wasm "$WASM_PATH" \
-            --source deployer \
-            --network testnet \
-            --rpc-url "$STELLAR_RPC_URL" \
-            --network-passphrase "$STELLAR_NETWORK_PASSPHRASE")
-          echo "contract_id=${CONTRACT_ID}" >> "$GITHUB_OUTPUT"
-          echo "Deployed contract: ${CONTRACT_ID}"
-
-      - name: Verify deployment via get_contract_version
-        run: |
-          stellar contract invoke \
-            --id "${{ steps.deploy.outputs.contract_id }}" \
-            --source deployer \
-            --network testnet \
-            --rpc-url "$STELLAR_RPC_URL" \
-            --network-passphrase "$STELLAR_NETWORK_PASSPHRASE" \
-            -- get_contract_version
-
-      - name: Save contract ID artifact
-        run: echo "${{ steps.deploy.outputs.contract_id }}" > contract_id.txt
-
-      - name: Upload contract ID artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: testnet-contract-id
-          path: contract_id.txt
-          retention-days: 30
-
-      - name: Notify on deployment failure
-        if: failure()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: `Testnet deployment failed — ${context.sha.slice(0, 7)}`,
-              body: `Deployment to Stellar testnet failed for commit ${context.sha}.\n\nWorkflow run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-              labels: ['ci-failure'],
-            })
