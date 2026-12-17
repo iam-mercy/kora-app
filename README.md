@@ -79,3 +79,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-548 -->
 - #548: Exercise microchip lookup with case and whitespace variants
+
+<!-- handsoff-issue-549 -->
+- #549: Pin public lookup behavior after a tag is unlinked and replaced
