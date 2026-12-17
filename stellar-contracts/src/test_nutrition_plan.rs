@@ -218,3 +218,41 @@ fn test_nutrition_version_sequencing() {
     let old = client.get_nutrition_version(&pet_id, &1u64).unwrap();
     assert!(!old.is_active, "older versions must be inactive");
 }
+
+#[test]
+fn ingredient_names_use_byte_limits_before_storage_accounting() {
+    let (env, client, _, pet) = setup();
+    let name = String::from_str(&env, "Meal");
+    let before = client.get_storage_usage(&pet).current_count;
+    let counters = || env.as_contract(&client.address, || {
+        let storage = env.storage().instance();
+        (
+            storage.get::<_, u64>(&NutritionKey::NutritionPlanCount),
+            storage.get::<_, u64>(&NutritionKey::PetNutritionPlanCount(pet)),
+        )
+    });
+    let initial_counters = counters();
+    let boundary = "é".repeat(50);
+    for invalid in ["", &(boundary.clone() + "a")] {
+        let ingredients = soroban_sdk::vec![
+            &env,
+            ingredient(&env, "Rice", 50),
+            ingredient(&env, invalid, 50)
+        ];
+        assert!(client
+            .try_add_nutrition_plan(&pet, &name, &ingredients, &100)
+            .is_err());
+        assert_eq!(client.get_storage_usage(&pet).current_count, before);
+        assert_eq!(counters(), initial_counters);
+        assert!(client.get_nutrition_plan(&1).is_none());
+    }
+    let ingredients = soroban_sdk::vec![&env, ingredient(&env, &boundary, 100)];
+    assert_eq!(
+        client.add_nutrition_plan(&pet, &name, &ingredients, &100),
+        1
+    );
+    assert_eq!(
+        client.get_nutrition_plan(&1).unwrap().ingredients,
+        ingredients
+    );
+}

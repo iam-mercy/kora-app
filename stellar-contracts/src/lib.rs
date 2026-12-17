@@ -2555,7 +2555,18 @@ pub struct ExpiringVaccination {
     pub already_expired: bool,
 }
 
-/// Emitted when a vaccination certificate is anchored on-chain
+/// Records an administrator replacing a veterinarian's specializations.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VetSpecializationsChangedEvent {
+    pub version: u32,
+    pub admin: Address,
+    pub vet: Address,
+    pub old: Vec<Specialization>,
+    pub new: Vec<Specialization>,
+}
+
+/// Emitted when a vaccination certificate is anchored on-chain.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CertificateAnchoredEvent {
@@ -8136,9 +8147,27 @@ impl KoraContract {
             }
         }
 
-        env.storage()
+        let key = DataKey::VetSpecializations(vet_address.clone());
+        let old = env
+            .storage()
             .instance()
-            .set(&DataKey::VetSpecializations(vet_address), &verified);
+            .get(&key)
+            .unwrap_or_else(|| Vec::new(&env));
+        env.storage().instance().set(&key, &verified);
+        Self::record_admin_activity(&env, &admin, "register_vet_specializations");
+        env.events().publish(
+            (
+                String::from_str(&env, "VetSpecializationsChanged"),
+                vet_address.clone(),
+            ),
+            VetSpecializationsChangedEvent {
+                version: EVENT_SCHEMA_VERSION,
+                admin,
+                vet: vet_address,
+                old,
+                new: verified,
+            },
+        );
         true
     }
 
@@ -9293,10 +9322,10 @@ impl KoraContract {
     // --- VACCINATION CERTIFICATE ANCHORING (Issue #693) ---
 
     /// Anchor a vaccination certificate hash on-chain for authenticity verification.
-    /// Only verified vets can anchor certificates.
+    /// The verified administering vet or an authenticated admin may anchor a certificate.
     ///
     /// # Arguments
-    /// * `issuer` - The verified vet anchoring the certificate
+    /// * `issuer` - The vet or admin anchoring the certificate
     /// * `pet_id` - The ID of the pet
     /// * `vaccination_id` - The ID of the vaccination
     /// * `cert_hash` - Hash of the PDF certificate (e.g., SHA-256)
@@ -9319,17 +9348,6 @@ impl KoraContract {
     ) {
         issuer.require_auth();
 
-        // Verify issuer is a verified vet
-        let vet: Vet = env
-            .storage()
-            .instance()
-            .get::<DataKey, Vet>(&DataKey::Vet(issuer.clone()))
-            .unwrap_or_else(|| panic_with_error!(&env, ContractError::VetNotFound));
-
-        if !vet.verified {
-            panic_with_error!(&env, ContractError::VetNotVerified);
-        }
-
         // Verify pet exists
         let _pet: Pet = env
             .storage()
@@ -9346,6 +9364,21 @@ impl KoraContract {
 
         if vaccination.pet_id != pet_id {
             panic_with_error!(&env, ContractError::VaccinationNotFound);
+        }
+
+        if !Self::is_admin(&env, &issuer) {
+            let vet: Vet = env
+                .storage()
+                .instance()
+                .get::<DataKey, Vet>(&DataKey::Vet(issuer.clone()))
+                .unwrap_or_else(|| panic_with_error!(&env, ContractError::VetNotFound));
+
+            if !vet.verified {
+                panic_with_error!(&env, ContractError::VetNotVerified);
+            }
+            if vaccination.veterinarian != issuer {
+                panic_with_error!(&env, ContractError::Unauthorized);
+            }
         }
 
         // Validate certificate hash
@@ -9386,6 +9419,7 @@ impl KoraContract {
         );
     }
 
+    /// Integrity only: revocation and expiry do not invalidate the historical anchor.
     /// Verify if a certificate hash matches the anchored hash for a vaccination.
     ///
     /// Returns `true` only when both conditions hold:
@@ -9422,6 +9456,29 @@ impl KoraContract {
         } else {
             false
         }
+    }
+
+    /// Check anchor integrity and the vaccination's current revocation and expiry status.
+    pub fn is_certificate_valid(
+        env: Env,
+        pet_id: u64,
+        vaccination_id: u64,
+        cert_hash: String,
+    ) -> bool {
+        if !Self::verify_certificate(env.clone(), pet_id, vaccination_id, cert_hash) {
+            return false;
+        }
+        env.storage()
+            .instance()
+            .get::<_, Vaccination>(&MedicalKey::Vaccination(vaccination_id))
+            .is_some_and(|v| {
+                let expiry = if v.expires_at == 0 {
+                    v.next_due_date
+                } else {
+                    v.expires_at
+                };
+                v.pet_id == pet_id && !v.revoked && env.ledger().timestamp() <= expiry
+            })
     }
 
     /// Get the certificate anchor for a vaccination.
@@ -9937,6 +9994,7 @@ impl KoraContract {
 
     /// Add a nutrition plan whose ingredient calories must match the declared
     /// total within a ±5 kcal tolerance.
+    /// Ingredient names must contain 1 through 100 UTF-8 bytes.
     pub fn add_nutrition_plan(
         env: Env,
         pet_id: u64,
@@ -9971,6 +10029,9 @@ impl KoraContract {
 
         let mut sum: u32 = 0;
         for ingredient in ingredients.iter() {
+            if ingredient.name.is_empty() || ingredient.name.len() > Self::MAX_NUTRITION_TEXT_LEN {
+                panic_with_error!(&env, ContractError::InvalidInput);
+            }
             sum = sum.saturating_add(ingredient.calories);
         }
 
