@@ -7735,6 +7735,7 @@ impl KoraContract {
 
     // --- OWNER MANAGEMENT ---
 
+    /// Register once. Later calls preserve the profile. Use update_owner_profile to edit it.
     pub fn register_pet_owner(
         env: Env,
         owner: Address,
@@ -7743,6 +7744,13 @@ impl KoraContract {
         emergency_contact: String,
     ) {
         owner.require_auth();
+        if env
+            .storage()
+            .instance()
+            .has(&DataKey::PetOwner(owner.clone()))
+        {
+            return;
+        }
 
         if name.len() > KoraContract::MAX_STR_SHORT {
             panic_with_error!(&env, ContractError::InputStringTooLong);
@@ -9639,6 +9647,42 @@ impl KoraContract {
             }
         }
         history
+    }
+
+    /// Scan the next diet-plan indices in history order.
+    /// Start at cursor zero. Each call scans at most 50 indices. Follow the
+    /// returned cursor even on an empty page. Zero limit ends pagination.
+    pub fn get_diet_history_page(
+        env: Env,
+        pet_id: u64,
+        cursor: u64,
+        limit: u32,
+    ) -> (Vec<DietPlan>, Option<u64>) {
+        if Self::load_pet(&env, pet_id).is_none() {
+            return (Vec::new(&env), None);
+        }
+
+        let count: u64 = env
+            .storage()
+            .instance()
+            .get(&NutritionKey::PetDietCount(pet_id))
+            .unwrap_or(0);
+        let mut history = Vec::new(&env);
+
+        let stop = cursor.saturating_add(u64::from(limit.min(50))).min(count);
+        for offset in cursor..stop {
+            let i = offset + 1;
+            if let Some(did) = env
+                .storage()
+                .instance()
+                .get::<NutritionKey, u64>(&NutritionKey::PetDietByIndex((pet_id, i)))
+            {
+                if let Some(plan) = KoraContract::get_diet_plan(env.clone(), did) {
+                    history.push_back(plan);
+                }
+            }
+        }
+        (history, (stop < count && limit > 0).then_some(stop))
     }
 
     pub fn get_current_diet_plan(env: Env, pet_id: u64) -> Option<DietPlan> {
@@ -13011,8 +13055,9 @@ impl KoraContract {
     }
 
     /// Returns the total number of grooming records for a given pet.
-    /// Returns 0 if the pet has no grooming records.
-    /// Useful for pagination UI to determine total pages.
+    /// Schedule creation adds one per generated record (up to four), and each
+    /// successful advancement adds one. Slot booking and schedule cancellation
+    /// leave this count unchanged.
     pub fn get_grooming_count(env: Env, pet_id: u64) -> u64 {
         env.storage()
             .instance()
@@ -13543,6 +13588,37 @@ impl KoraContract {
             }
         }
         slots
+    }
+
+    /// Scan booking indices for slot starts within the inclusive time window.
+    /// Start at cursor zero. Each call scans at most 50 indices. Follow the
+    /// returned cursor even on an empty page. Zero limit ends pagination.
+    pub fn get_groomer_slots_window(
+        env: Env,
+        groomer_id: Address,
+        start: u64,
+        end: u64,
+        cursor: u64,
+        limit: u32,
+    ) -> (Vec<GroomingSlot>, Option<u64>) {
+        let mut slots = Vec::new(&env);
+        let count: u64 = env
+            .storage()
+            .instance()
+            .get(&GroomingKey::GroomerSlotCount(groomer_id.clone()))
+            .unwrap_or(0);
+        let stop = cursor.saturating_add(u64::from(limit.min(50))).min(count);
+        for offset in cursor..stop {
+            let i = offset + 1;
+            if let Some(slot) = env.storage().instance().get::<GroomingKey, GroomingSlot>(
+                &GroomingKey::GroomerSlotIndex((groomer_id.clone(), i)),
+            ) {
+                if start <= slot.start_time && slot.start_time <= end {
+                    slots.push_back(slot);
+                }
+            }
+        }
+        (slots, (stop < count && limit > 0).then_some(stop))
     }
 
     /// Returns paginated offspring IDs for a breeding record (Issue #1031).
