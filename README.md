@@ -79,3 +79,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-473 -->
 - #473: Use checked version increments in nutrition creation and rollback
+
+<!-- handsoff-issue-474 -->
+- #474: Invalidate the total-pet statistics cache on registration
