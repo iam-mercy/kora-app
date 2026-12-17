@@ -82,3 +82,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-558 -->
 - #558: Publish adoption approval state changes for indexers
+
+<!-- handsoff-issue-559 -->
+- #559: Retain completed adoption records when a pet is adopted again
