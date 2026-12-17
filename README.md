@@ -76,3 +76,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-560 -->
 - #560: Pin optional organization approval semantics in the pending view
+
+<!-- handsoff-issue-561 -->
+- #561: Verify that changing the default leaves existing adoption deadlines fixed
