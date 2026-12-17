@@ -76,3 +76,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-472 -->
 - #472: Bound text and collections in versioned nutrition plans
+
+<!-- handsoff-issue-473 -->
+- #473: Use checked version increments in nutrition creation and rollback
