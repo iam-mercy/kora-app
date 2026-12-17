@@ -74,11 +74,5 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 <!-- handsoff-issue-438 -->
 - #438: Subscription expiry must free capacity without deleting live matches
 
-<!-- handsoff-issue-475 -->
-- #475: Emit a privacy-level transition event from update_pet_privacy_level
-
-<!-- handsoff-issue-512 -->
-- #512: Reject past expirations when renewing a vet license
-
-<!-- handsoff-issue-517 -->
-- #517: Keep snapshot discovery aligned with the retention constant
+<!-- handsoff-issue-550 -->
+- #550: Reconcile attachment counts with removal and record purge

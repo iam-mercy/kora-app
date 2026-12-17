@@ -235,3 +235,54 @@ fn test_multiple_traits_computed_correctly() {
         Some(0u32)
     );
 }
+
+/// `get_trait_probability` reads the `PredictedTraits` stored by the last
+/// `compute_offspring_traits` call. If a parent's traits change afterwards,
+/// the stored prediction is stale and can differ from the current parent
+/// traits until `compute_offspring_traits` is called again.
+///
+/// Refresh sequence: update the parent's traits/allele, then call
+/// `compute_offspring_traits` again before reading `get_trait_probability`.
+#[test]
+fn test_stored_prediction_stale_until_recomputed() {
+    let (env, client, _owner, sire_id, dam_id) = setup();
+
+    let mut sire_traits: Map<String, Allele> = Map::new(&env);
+    sire_traits.set(String::from_str(&env, "coat_color"), Allele::Dominant);
+    client.set_pet_traits(&sire_id, &sire_traits);
+
+    let mut dam_traits: Map<String, Allele> = Map::new(&env);
+    dam_traits.set(String::from_str(&env, "coat_color"), Allele::Recessive);
+    client.set_pet_traits(&dam_id, &dam_traits);
+
+    let record_id = client.add_breeding_record(
+        &sire_id,
+        &dam_id,
+        &1_000_000u64,
+        &String::from_str(&env, "stale prediction litter"),
+    );
+
+    // Initial prediction: Dominant x Recessive -> 7500.
+    client.compute_offspring_traits(&record_id);
+    let pre_refresh =
+        client.get_trait_probability(&record_id, &String::from_str(&env, "coat_color"));
+    assert_eq!(pre_refresh, Some(7500u32));
+
+    // Change the sire's allele to Recessive. This updates the parent's traits
+    // but does not touch the stored PredictedTraits.
+    let mut updated_sire_traits: Map<String, Allele> = Map::new(&env);
+    updated_sire_traits.set(String::from_str(&env, "coat_color"), Allele::Recessive);
+    client.set_pet_traits(&sire_id, &updated_sire_traits);
+
+    // Pre-refresh read still returns the stored prediction (7500), even though
+    // current parent traits would now yield 0.
+    let still_stale =
+        client.get_trait_probability(&record_id, &String::from_str(&env, "coat_color"));
+    assert_eq!(still_stale, Some(7500u32));
+
+    // Recompute to refresh the stored prediction: Recessive x Recessive -> 0.
+    client.compute_offspring_traits(&record_id);
+    let refreshed =
+        client.get_trait_probability(&record_id, &String::from_str(&env, "coat_color"));
+    assert_eq!(refreshed, Some(0u32));
+}
