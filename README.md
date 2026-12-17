@@ -76,3 +76,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-564 -->
 - #564: Keep an existing adoption pet intact on duplicate creation
+
+<!-- handsoff-issue-565 -->
+- #565: Document exact expiry equality for transfer cancellation
