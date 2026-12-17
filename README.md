@@ -76,3 +76,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-527 -->
 - #527: Define rounding at the expected lifespan boundary
+
+<!-- handsoff-issue-528 -->
+- #528: Test that a new edit follows a nutrition rollback
