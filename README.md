@@ -82,3 +82,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-474 -->
 - #474: Invalidate the total-pet statistics cache on registration
+
+<!-- handsoff-issue-563 -->
+- #563: Test timeout readback throughout the transfer lifecycle
