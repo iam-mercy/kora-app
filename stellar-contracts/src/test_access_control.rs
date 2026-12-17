@@ -2024,3 +2024,88 @@ fn test_surgery_treatment_allowed_for_surgery_vet() {
     assert_eq!(treatment_id, 1);
 }
 }
+#[test]
+fn specialization_replacement_audits_only_successful_writes() {
+    use soroban_sdk::{testutils::Events, xdr::ContractEventBody, TryIntoVal};
+    let (env, client, admin, _, vet, _) = setup_verified_vet_for_specialization();
+    let old = soroban_sdk::vec![&env, Specialization::GeneralPractice];
+    client.register_vet_specializations(&admin, &vet, &old);
+    let activity = || client.get_admin_activity_log(&admin, &admin, &0, &50);
+    let before = activity().total;
+    let events = env.events().all().events().len();
+    let new = soroban_sdk::vec![&env, Specialization::Surgery];
+    let mut duplicates = new.clone();
+    duplicates.push_back(Specialization::Surgery);
+    client.register_vet_specializations(&admin, &vet, &duplicates);
+    let snapshot = env.events().all();
+    assert_eq!(snapshot.events().len(), events + 1);
+    let ContractEventBody::V0(body) = &snapshot.events().last().unwrap().body;
+    let change: VetSpecializationsChangedEvent = body.data.clone().try_into_val(&env).unwrap();
+    assert_eq!(change.version, EVENT_SCHEMA_VERSION);
+    assert_eq!(
+        (change.admin, change.vet, change.old, change.new),
+        (admin.clone(), vet.clone(), old, new.clone())
+    );
+    let log = activity();
+    assert_eq!(log.total, before + 1);
+    let entry = log.items.last().unwrap();
+    assert_eq!(entry.actor, admin);
+    assert_eq!(
+        entry.action,
+        String::from_str(&env, "register_vet_specializations")
+    );
+    assert!(client
+        .try_register_vet_specializations(&admin, &vet, &Vec::new(&env))
+        .is_err());
+    assert_eq!(activity().total, log.total);
+    assert_eq!(env.events().all().events().len(), events + 1);
+    assert_eq!(client.get_vet_specializations(&vet), new);
+}
+
+#[test]
+fn certificate_issuer_and_validity_lifecycle() {
+    use soroban_sdk::testutils::Ledger;
+    let (env, client, admin, _, vet, pet) = setup_verified_vet_for_specialization();
+    let other = Address::generate(&env);
+    let text = |s: &str| String::from_str(&env, s);
+    client.register_vet(&other, &text("Other"), &text("OTHER-1"), &text("General"));
+    client.verify_vet(&admin, &other);
+    let now = env.ledger().timestamp();
+    let expiry = now + 100;
+    let vaccinate = || {
+        client.add_vaccination(
+            &pet,
+            &vet,
+            &VaccineType::Rabies,
+            &text("Rabies"),
+            &now,
+            &expiry,
+            &expiry,
+            &text("B1"),
+        )
+    };
+    let id = vaccinate();
+    let hash = text("certificate");
+    assert!(client
+        .try_anchor_certificate(&other, &pet, &id, &hash)
+        .is_err());
+    assert!(client.get_certificate_anchor(&pet, &id).is_none());
+    client.anchor_certificate(&vet, &pet, &id, &hash);
+    assert!(client.is_certificate_valid(&pet, &id, &hash));
+    assert!(!client.is_certificate_valid(&pet, &id, &text("different")));
+    client.revoke_vaccination_certificate(&vet, &pet, &id, &text("withdrawn"));
+    assert!(client.verify_certificate(&pet, &id, &hash));
+    assert!(!client.is_certificate_valid(&pet, &id, &hash));
+    let second = vaccinate();
+    client.anchor_certificate(&admin, &pet, &second, &hash);
+    assert!(client
+        .try_anchor_certificate(&vet, &pet, &second, &text("replacement"))
+        .is_err());
+    assert_eq!(
+        client.get_certificate_anchor(&pet, &second).unwrap().issuer,
+        admin
+    );
+    env.ledger().set_timestamp(expiry + 1);
+    assert!(client.verify_certificate(&pet, &second, &hash));
+    assert!(!client.is_certificate_valid(&pet, &second, &hash));
+}
