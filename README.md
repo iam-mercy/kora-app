@@ -79,3 +79,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-528 -->
 - #528: Test that a new edit follows a nutrition rollback
+
+<!-- handsoff-issue-529 -->
+- #529: Pin UTC day isolation for feeding totals
