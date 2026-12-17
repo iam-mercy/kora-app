@@ -82,3 +82,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-574 -->
 - #574: Restore callable Celo pause and resume entrypoints
+
+<!-- handsoff-issue-575 -->
+- #575: Check type-page stability when a medical record is corrected
