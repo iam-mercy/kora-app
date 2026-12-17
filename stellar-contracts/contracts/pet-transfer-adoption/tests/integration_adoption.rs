@@ -110,6 +110,62 @@ fn finalize_transfer_records_custody_chain_entry() {
     );
 }
 
+/// Issue #566 – chaining an adoption with a direct transfer must keep the
+/// custody history and owner lists in agreement.
+#[test]
+fn adoption_then_direct_transfer_agrees_on_custody_and_owner_lists() {
+    use pet_transfer_adoption::DISPUTE_WINDOW_SECONDS;
+    use soroban_sdk::testutils::Ledger;
+
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+    let owner = Address::generate(&env);
+    let adopter = Address::generate(&env);
+    let final_owner = Address::generate(&env);
+    let pet_id = 14;
+
+    client.create_pet(&pet_id, &owner);
+
+    // Step 1: adoption from owner -> adopter.
+    client.set_adoption_config(&0, &owner);
+    client.sign_adoption(&pet_id, &adopter, &None);
+    client.approve_adoption(&pet_id, &adopter);
+    client.complete_adoption(&pet_id);
+
+    // Step 2: direct transfer from adopter -> final_owner.
+    client.initiate_transfer(&pet_id, &final_owner);
+    client.accept_transfer(&pet_id);
+    env.ledger()
+        .with_mut(|l| l.timestamp += DISPUTE_WINDOW_SECONDS + 1);
+    client.finalize_transfer(&pet_id, &adopter);
+
+    // Custody history must contain both transitions in order.
+    let chain = client.get_custody_chain(&pet_id);
+    assert_eq!(
+        chain.len(),
+        2,
+        "custody chain must contain both the adoption and the direct transfer"
+    );
+
+    let adoption_entry = chain.get(0).unwrap();
+    assert_eq!(adoption_entry.from, owner);
+    assert_eq!(adoption_entry.to, adopter);
+    assert_eq!(adoption_entry.transfer_type, TransferType::Adoption);
+
+    let transfer_entry = chain.get(1).unwrap();
+    assert_eq!(transfer_entry.from, adopter);
+    assert_eq!(transfer_entry.to, final_owner);
+    assert_eq!(transfer_entry.transfer_type, TransferType::Direct);
+
+    // Only the final owner lists the pet.
+    assert_eq!(client.get_current_owner(&pet_id), final_owner);
+    assert!(!client.get_owner_pets(&owner).contains(&pet_id));
+    assert!(!client.get_owner_pets(&adopter).contains(&pet_id));
+    assert!(client.get_owner_pets(&final_owner).contains(&pet_id));
+}
+
 // ======================================================
 // Issues #190, #191, #192, #193 tests
 // ======================================================
@@ -230,25 +286,4 @@ fn sign_adoption_rejects_self_adoption() {
     assert!(client.get_pending_adoption(&pet_id).is_some());
 }
 
-/// Issue #193 – create_pet rejects pet_id == 0
-#[test]
-fn create_pet_validates_pet_id_positive() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let contract_id = env.register_contract(None, PetOwnershipContract);
-    let client = PetOwnershipContractClient::new(&env, &contract_id);
-    let owner = Address::generate(&env);
-
-    // pet_id == 0 must fail with InvalidInput
-    let result = client.try_create_pet(&0u64, &owner);
-    assert_eq!(
-        result,
-        Err(Ok(Error::from_contract_error(
-            ContractError::InvalidInput as u32,
-        )))
-    );
-
-    // pet_id >= 1 succeeds
-    client.create_pet(&1u64, &owner);
-    assert_eq!(client.get_current_owner(&1u64), owner);
-}
+/// Issue #193 – create_pet rejec

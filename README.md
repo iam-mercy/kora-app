@@ -74,14 +74,5 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 <!-- handsoff-issue-438 -->
 - #438: Subscription expiry must free capacity without deleting live matches
 
-<!-- handsoff-issue-518 -->
-- #518: Remove the stray dispute status fragment that blocks Rust parsing
-
-<!-- handsoff-issue-519 -->
-- #519: Bound the number of consent slots inspected during expiry processing
-
-<!-- handsoff-issue-520 -->
-- #520: Document how lowering a quota affects existing usage
-
-<!-- handsoff-issue-521 -->
-- #521: Page through nutrition version history without loading every version
+<!-- handsoff-issue-550 -->
+- #550: Reconcile attachment counts with removal and record purge
