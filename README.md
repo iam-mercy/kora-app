@@ -76,3 +76,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-475 -->
 - #475: Emit a privacy-level transition event from update_pet_privacy_level
+
+<!-- handsoff-issue-512 -->
+- #512: Reject past expirations when renewing a vet license
