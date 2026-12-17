@@ -29,6 +29,7 @@ async function main() {
     name: process.env.PET_NAME || "Rex",
     species: process.env.PET_SPECIES || "Dog",
     breed: process.env.PET_BREED || "Labrador",
+    // Client convention: YYYY-MM-DD (on-chain KoraRegistry.registerPet only enforces <= 64 bytes).
     birthday: process.env.PET_BIRTHDAY || "2020-01-01",
   };
 
