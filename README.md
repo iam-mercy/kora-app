@@ -74,14 +74,5 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 <!-- handsoff-issue-438 -->
 - #438: Subscription expiry must free capacity without deleting live matches
 
-<!-- handsoff-issue-572 -->
-- #572: Verify refund keeps unrelated held deposits intact
-
-<!-- handsoff-issue-573 -->
-- #573: Pin escrow readback through settlement
-
-<!-- handsoff-issue-574 -->
-- #574: Restore callable Celo pause and resume entrypoints
-
-<!-- handsoff-issue-575 -->
-- #575: Check type-page stability when a medical record is corrected
+<!-- handsoff-issue-550 -->
+- #550: Reconcile attachment counts with removal and record purge
