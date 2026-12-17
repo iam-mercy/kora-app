@@ -76,3 +76,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-547 -->
 - #547: Pin the unique pet metric across records and vaccinations
+
+<!-- handsoff-issue-548 -->
+- #548: Exercise microchip lookup with case and whitespace variants
