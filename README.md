@@ -79,3 +79,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-540 -->
 - #540: Prevent oversized emergency audit pages from wrapping to the start
+
+<!-- handsoff-issue-541 -->
+- #541: Define behavior when two emergency contacts share a priority
