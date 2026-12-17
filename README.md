@@ -76,3 +76,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-513 -->
 - #513: Update the verified directory from the license renewal path
+
+<!-- handsoff-issue-514 -->
+- #514: Allow a pet quota to inherit the global default again
