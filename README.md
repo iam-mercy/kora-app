@@ -76,3 +76,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-518 -->
 - #518: Remove the stray dispute status fragment that blocks Rust parsing
+
+<!-- handsoff-issue-519 -->
+- #519: Bound the number of consent slots inspected during expiry processing
