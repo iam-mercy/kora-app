@@ -76,3 +76,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-542 -->
 - #542: Pin breed list replacement and species isolation
+
+<!-- handsoff-issue-545 -->
+- #545: Give reminder clients a future-only vaccination filter
