@@ -131,6 +131,25 @@ Returns the current `verified` flag for a registered vet.
 - Fails with:
   - `VetNotFound` if the address is not registered
 
+### `get_vet_by_license(env: Env, license_number: String) -> Option<Vet>`
+
+Looks up the vet record currently associated with `license_number` via `DataKey::VetByLicense`.
+
+- **No match**: returns `None` if no active registration holds `license_number`.
+- **Before revocation**: returns `Some(Vet)` for the registered vet (whether `verified` is `false` or `true`).
+- **After revocation**: `revoke_vet_license` removes `DataKey::VetByLicense`, so `get_vet_by_license` returns `None` and the license number is freed for re-registration. The predecessor's `Vet` record remains stored under `DataKey::VetByAddress` with `verified: false`.
+- **After reassignment**: once another address (or the same address) registers with the freed `license_number` via `register_vet`, `get_vet_by_license` returns `Some(Vet)` for the newly registered vet (initialized with `verified: false`).
+
+### `list_vets(env: Env, offset: u64, limit: u32) -> Vec<Vet>`
+
+Returns a paginated slice of registered vets in registration order.
+
+- **Registration-order semantics**: `register_vet` assigns each new registration a 1-based `DataKey::VetIndex` and increments `DataKey::VetCount`. `list_vets` reads indices `offset + 1` through `(offset + clamped_limit).min(VetCount)`.
+- **`offset`**: 0-based number of vets to skip.
+- **`limit`**: maximum number of vets to return, clamped to `MAX_PAGINATION_LIMIT` (`1000`).
+- **Empty results**: returns an empty `Vec<Vet>` when `VetCount == 0`, `limit == 0`, or `offset >= VetCount`.
+- **Status in rows**: each `Vet` row exposes its verification state via `verified: bool` (`false` upon registration or after `revoke_vet_license`, and `true` after `verify_vet`). Revoked vets remain in their original registration position with `verified: false`.
+
 ## Events
 
 ### `reg_vet`
@@ -199,4 +218,89 @@ assert!(client.is_verified_vet(&vet));
 
 client.revoke_vet_license(&vet);
 assert!(!client.is_verified_vet(&vet));
+```
+
+### Paginate the veterinarian directory
+
+```rust
+let vet_1 = Address::generate(&env);
+let vet_2 = Address::generate(&env);
+let vet_3 = Address::generate(&env);
+
+client.register_vet(
+    &vet_1,
+    &String::from_str(&env, "Dr. One"),
+    &String::from_str(&env, "LIC-2026-001"),
+    &String::from_str(&env, "General"),
+);
+client.register_vet(
+    &vet_2,
+    &String::from_str(&env, "Dr. Two"),
+    &String::from_str(&env, "LIC-2026-002"),
+    &String::from_str(&env, "Surgery"),
+);
+client.register_vet(
+    &vet_3,
+    &String::from_str(&env, "Dr. Three"),
+    &String::from_str(&env, "LIC-2026-003"),
+    &String::from_str(&env, "Dermatology"),
+);
+
+client.verify_vet(&vet_2);
+
+// Page 1 (offset 0, limit 2): returns Dr. One (unverified) and Dr. Two (verified)
+let page_1 = client.list_vets(&0, &2);
+assert_eq!(page_1.len(), 2);
+assert_eq!(page_1.get(0).unwrap().address, vet_1);
+assert!(!page_1.get(0).unwrap().verified);
+assert_eq!(page_1.get(1).unwrap().address, vet_2);
+assert!(page_1.get(1).unwrap().verified);
+
+// Page 2 (offset 2, limit 2): returns Dr. Three
+let page_2 = client.list_vets(&2, &2);
+assert_eq!(page_2.len(), 1);
+assert_eq!(page_2.get(0).unwrap().address, vet_3);
+assert!(!page_2.get(0).unwrap().verified);
+
+// Final page (offset 3, limit 2): offset >= total count, returns empty
+let page_3 = client.list_vets(&3, &2);
+assert!(page_3.is_empty());
+```
+
+### Look up a license before revocation, after revocation, and after reassignment
+
+```rust
+let license = String::from_str(&env, "LIC-REISSUED-001");
+let vet_a = Address::generate(&env);
+let vet_b = Address::generate(&env);
+
+// No match before any registration
+assert!(client.get_vet_by_license(&license).is_none());
+
+// Before revocation: returns the active vet record
+client.register_vet(
+    &vet_a,
+    &String::from_str(&env, "Dr. A"),
+    &license,
+    &String::from_str(&env, "General"),
+);
+client.verify_vet(&vet_a);
+let active = client.get_vet_by_license(&license).unwrap();
+assert_eq!(active.address, vet_a);
+assert!(active.verified);
+
+// After revocation: license mapping is cleared
+client.revoke_vet_license(&vet_a);
+assert!(client.get_vet_by_license(&license).is_none());
+
+// After reassignment: returns the new vet holding the license
+client.register_vet(
+    &vet_b,
+    &String::from_str(&env, "Dr. B"),
+    &license,
+    &String::from_str(&env, "General"),
+);
+let reassigned = client.get_vet_by_license(&license).unwrap();
+assert_eq!(reassigned.address, vet_b);
+assert!(!reassigned.verified);
 ```
