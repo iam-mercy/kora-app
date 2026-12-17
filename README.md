@@ -74,14 +74,5 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 <!-- handsoff-issue-438 -->
 - #438: Subscription expiry must free capacity without deleting live matches
 
-<!-- handsoff-issue-472 -->
-- #472: Bound text and collections in versioned nutrition plans
-
-<!-- handsoff-issue-473 -->
-- #473: Use checked version increments in nutrition creation and rollback
-
-<!-- handsoff-issue-474 -->
-- #474: Invalidate the total-pet statistics cache on registration
-
-<!-- handsoff-issue-563 -->
-- #563: Test timeout readback throughout the transfer lifecycle
+<!-- handsoff-issue-550 -->
+- #550: Reconcile attachment counts with removal and record purge
