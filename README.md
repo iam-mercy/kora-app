@@ -74,11 +74,5 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 <!-- handsoff-issue-438 -->
 - #438: Subscription expiry must free capacity without deleting live matches
 
-<!-- handsoff-issue-564 -->
-- #564: Keep an existing adoption pet intact on duplicate creation
-
-<!-- handsoff-issue-565 -->
-- #565: Document exact expiry equality for transfer cancellation
-
-<!-- handsoff-issue-567 -->
-- #567: Preserve deterministic event order for batch transfers
+<!-- handsoff-issue-550 -->
+- #550: Reconcile attachment counts with removal and record purge
