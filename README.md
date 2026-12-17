@@ -74,8 +74,5 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 <!-- handsoff-issue-438 -->
 - #438: Subscription expiry must free capacity without deleting live matches
 
-<!-- handsoff-issue-542 -->
-- #542: Pin breed list replacement and species isolation
-
-<!-- handsoff-issue-545 -->
-- #545: Give reminder clients a future-only vaccination filter
+<!-- handsoff-issue-550 -->
+- #550: Reconcile attachment counts with removal and record purge
