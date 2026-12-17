@@ -74,11 +74,5 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 <!-- handsoff-issue-438 -->
 - #438: Subscription expiry must free capacity without deleting live matches
 
-<!-- handsoff-issue-576 -->
-- #576: Pin directory index error and ordering semantics
-
-<!-- handsoff-issue-577 -->
-- #577: Restore the three-argument Celo date-range query ABI
-
-<!-- handsoff-issue-578 -->
-- #578: Document Celo owner pagination consistency across transfers
+<!-- handsoff-issue-550 -->
+- #550: Reconcile attachment counts with removal and record purge
