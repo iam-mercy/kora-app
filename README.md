@@ -73,3 +73,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-438 -->
 - #438: Subscription expiry must free capacity without deleting live matches
+
+<!-- handsoff-issue-513 -->
+- #513: Update the verified directory from the license renewal path
