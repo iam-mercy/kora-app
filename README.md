@@ -76,3 +76,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-538 -->
 - #538: Pin admin list ordering and membership after a removal
+
+<!-- handsoff-issue-540 -->
+- #540: Prevent oversized emergency audit pages from wrapping to the start
