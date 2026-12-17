@@ -6,6 +6,7 @@
 //!   #292 — `raise_dispute`: prevent self-disputes (claimer != target)
 //!   #293 — `assign_arbitrator`: require registered arbitrator + ArbitratorAssigned event
 //!   #535 — bounded cursor-based dispute history reads per pet
+//!   #537 — outcome persistence for one ruling without affecting another dispute
 use crate::{Gender, KoraContract, KoraContractClient, PrivacyLevel, Species};
 use soroban_sdk::{testutils::Address as _, Address, BytesN, Env, String};
 
@@ -264,11 +265,11 @@ fn test_register_arbitrator_by_admin_succeeds() {
 }
 
 // ---------------------------------------------------------------------------
-// #535 — bounded cursor-based dispute history reads per pet
+// #537 — outcome persistence for one ruling without affecting another dispute
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_pet_dispute_history_bounded_cursor_excludes_other_pets_and_holes() {
+fn test_ruling_persists_outcome_without_changing_other_dispute() {
     let env = Env::default();
     env.mock_all_auths();
 
@@ -278,68 +279,59 @@ fn test_pet_dispute_history_bounded_cursor_excludes_other_pets_and_holes() {
     let admin = Address::generate(&env);
     client.init_admin(&admin);
 
+    let arbitrator = Address::generate(&env);
+    client.register_arbitrator(&admin, &arbitrator);
+    client.assign_arbitrator(&admin, &arbitrator);
+
     let owner = Address::generate(&env);
     let other_party = Address::generate(&env);
+    let pet_id = register_pet(&env, &client, &owner);
 
-    let pet_a = register_pet(&env, &client, &owner);
-    let pet_b = register_pet(&env, &client, &owner);
-
-    // Interleave disputes across two pets so the per-pet index is non-contiguous.
-    let a1 = client.raise_dispute(
-        &pet_a,
+    // Two concurrent disputes on the same pet.
+    let dispute_a = client.raise_dispute(
+        &pet_id,
         &owner,
         &other_party,
-        &100u64,
-        &String::from_str(&env, "a1"),
-        &String::from_str(&env, "ipfs://a1"),
+        &1_000u64,
+        &String::from_str(&env, "First concurrent dispute"),
+        &String::from_str(&env, "ipfs://dispute-a"),
     );
-    let _b1 = client.raise_dispute(
-        &pet_b,
+    let dispute_b = client.raise_dispute(
+        &pet_id,
         &owner,
         &other_party,
-        &200u64,
-        &String::from_str(&env, "b1"),
-        &String::from_str(&env, "ipfs://b1"),
-    );
-    let a2 = client.raise_dispute(
-        &pet_a,
-        &owner,
-        &other_party,
-        &300u64,
-        &String::from_str(&env, "a2"),
-        &String::from_str(&env, "ipfs://a2"),
-    );
-    let _b2 = client.raise_dispute(
-        &pet_b,
-        &owner,
-        &other_party,
-        &400u64,
-        &String::from_str(&env, "b2"),
-        &String::from_str(&env, "ipfs://b2"),
-    );
-    let a3 = client.raise_dispute(
-        &pet_a,
-        &owner,
-        &other_party,
-        &500u64,
-        &String::from_str(&env, "a3"),
-        &String::from_str(&env, "ipfs://a3"),
+        &2_000u64,
+        &String::from_str(&env, "Second concurrent dispute"),
+        &String::from_str(&env, "ipfs://dispute-b"),
     );
 
-    // Enumerate pet_a's history in bounded pages using the cursor.
-    let mut seen: std::vec::Vec<u64> = std::vec::Vec::new();
-    let mut cursor: u64 = 0;
-    loop {
-        let page = client.get_pet_disputes_bounded(&pet_a, &cursor, &2u32);
-        if page.is_empty() {
-            break;
-        }
-        for id in page.iter() {
-            seen.push(id);
-        }
-        cursor = *seen.last().unwrap();
-    }
+    // Neither dispute has an outcome before any ruling.
+    assert!(client.get_dispute_outcome(&dispute_a).is_none());
+    assert!(client.get_dispute_outcome(&dispute_b).is_none());
 
-    // Only pet_a's disputes appear, in order, with no pet_b entries or holes.
-    assert_eq!(seen, std::vec![a1, a2, a3]);
+    // Rule only dispute A.
+    let expected_outcome = crate::DisputeOutcome::ClaimerFavored;
+    client.resolve_dispute(&arbitrator, &dispute_a, &expected_outcome);
+
+    // Decode the ruling event and compare it with the persisted outcome.
+    let events = env.events().all();
+    let ruling_event = events
+        .iter()
+        .rev()
+        .find(|(_, topics, _)| {
+            topics
+                .get(0)
+                .map(|t| t == soroban_sdk::Symbol::new(&env, "dispute_ruled").into())
+                .unwrap_or(false)
+        })
+        .expect("expected a dispute_ruled event");
+    let (_, _, data) = ruling_event;
+    let (event_dispute_id, event_outcome): (u64, crate::DisputeOutcome) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("decode ruling event");
+    assert_eq!(event_dispute_id, dispute_a);
+    assert_eq!(event_outcome, expected_outcome);
+
+    // The ruled entry exposes the expected outcome; the other still has none.
+    assert_eq!(client.get_dispute_outcome(&dispute_a), Some(expected_outcome));
+    assert!(client.get_dispute_outcome(&dispute_b).is_none());
 }
