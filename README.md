@@ -79,3 +79,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-519 -->
 - #519: Bound the number of consent slots inspected during expiry processing
+
+<!-- handsoff-issue-520 -->
+- #520: Document how lowering a quota affects existing usage
