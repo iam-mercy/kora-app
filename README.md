@@ -82,3 +82,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-515 -->
 - #515: Use checked arithmetic for the unique treated-pet counter
+
+<!-- handsoff-issue-516 -->
+- #516: Bound upgrade proposal reads with a resumable scan
