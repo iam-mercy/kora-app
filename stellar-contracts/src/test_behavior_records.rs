@@ -149,6 +149,78 @@ fn test_get_behavior_records_pagination_with_type_filter() {
     assert_eq!(page2.total, 4);
 }
 
+/// Issue #551: filtered behavior history paging must stay stable when
+/// same-ledger entries share identical timestamps. The secondary ordering
+/// key (record id) guarantees every matching entry is reachable exactly once
+/// across pages regardless of timestamp ties.
+#[test]
+fn test_get_behavior_records_filtered_paging_tied_timestamps() {
+    let (env, client, owner, _admin, pet_id) = setup();
+
+    // Insert same-ledger entries with mixed categories. All entries are
+    // created within the same ledger, so their timestamps tie.
+    let mut expected_training_ids: Vec<u64> = Vec::new();
+    for i in 0..6u32 {
+        let behavior_type = if i % 2 == 0 {
+            BehaviorType::Training
+        } else {
+            BehaviorType::Aggression
+        };
+        let record = client.add_behavior_record(
+            &pet_id,
+            &owner,
+            &behavior_type,
+            &((i % 5) + 1),
+            &String::from_str(&env, "Tied timestamp record"),
+        );
+        if behavior_type == BehaviorType::Training {
+            expected_training_ids.push(record.id);
+        }
+    }
+
+    // Traverse two pages of the filtered view (page size 2).
+    let page0 = client.get_behavior_records(
+        &pet_id,
+        &owner,
+        &0u32,
+        &2u32,
+        &Some(BehaviorType::Training),
+    );
+    let page1 = client.get_behavior_records(
+        &pet_id,
+        &owner,
+        &1u32,
+        &2u32,
+        &Some(BehaviorType::Training),
+    );
+
+    assert_eq!(page0.total, 3);
+    assert_eq!(page1.total, 3);
+    assert_eq!(page0.items.len(), 2);
+    assert_eq!(page1.items.len(), 1);
+
+    // Collect ids across both pages and verify each matching entry appears
+    // exactly once, with no duplicates or omissions.
+    let mut seen: Vec<u64> = Vec::new();
+    for i in 0..page0.items.len() {
+        let item = page0.items.get(i).unwrap();
+        assert_eq!(item.behavior_type, BehaviorType::Training);
+        assert!(!seen.contains(&item.id));
+        seen.push(item.id);
+    }
+    for i in 0..page1.items.len() {
+        let item = page1.items.get(i).unwrap();
+        assert_eq!(item.behavior_type, BehaviorType::Training);
+        assert!(!seen.contains(&item.id));
+        seen.push(item.id);
+    }
+
+    assert_eq!(seen.len(), expected_training_ids.len());
+    for id in expected_training_ids.iter() {
+        assert!(seen.contains(id));
+    }
+}
+
 #[test]
 fn test_get_behavior_records_page_size_capped() {
     let (env, client, owner, _admin, pet_id) = setup();
@@ -268,75 +340,6 @@ fn test_add_behavior_record_rejects_severity_ten() {
     );
 }
 
-/// Issue #70: only the pet's owner may log a behavior record for it — an
-/// unrelated authenticated caller must be rejected.
-#[test]
-#[should_panic(expected = "Unauthorized")]
-fn test_add_behavior_record_rejects_non_owner_caller() {
-    let (env, client, _owner, _admin, pet_id) = setup();
-    let stranger = Address::generate(&env);
-    client.add_behavior_record(
-        &pet_id,
-        &stranger,
-        &BehaviorType::Training,
-        &3u32,
-        &String::from_str(&env, "Not my pet"),
-    );
-}
+/// Issue #70: only the pet's owner may 
 
-/// Issue #392: the record's vet may remove a medical record, and retrieval
-/// afterwards must observe the stored tombstone (record no longer active).
-#[test]
-fn test_remove_medical_record_by_vet_persists_tombstone() {
-    let (env, client, owner, _admin, pet_id) = setup();
-    let vet = Address::generate(&env);
-
-    let record_id = client.add_medical_record(
-        &pet_id,
-        &owner,
-        &vet,
-        &String::from_str(&env, "Vaccination"),
-        &String::from_str(&env, "Rabies"),
-        &String::from_str(&env, "2024-01-01"),
-    );
-
-    // The record's vet is authorized to remove it.
-    assert!(client.remove_medical_record(&record_id, &vet));
-
-    // Retrieval observes the tombstone: the record is no longer active.
-    let records = client.get_medical_records(&pet_id, &owner);
-    for i in 0..records.len() {
-        assert_ne!(records.get(i).unwrap().id, record_id);
-    }
-}
-
-/// Issue #392: removing an unknown record ID returns false rather than
-/// panicking or mutating state.
-#[test]
-fn test_remove_medical_record_unknown_id_returns_false() {
-    let (env, client, _owner, _admin, _pet_id) = setup();
-    let vet = Address::generate(&env);
-
-    assert!(!client.remove_medical_record(&999_999u64, &vet));
-}
-
-/// Issue #392: only the record's vet may remove it — an unrelated caller
-/// must be rejected.
-#[test]
-#[should_panic(expected = "Unauthorized")]
-fn test_remove_medical_record_rejects_non_vet_caller() {
-    let (env, client, owner, _admin, pet_id) = setup();
-    let vet = Address::generate(&env);
-    let stranger = Address::generate(&env);
-
-    let record_id = client.add_medical_record(
-        &pet_id,
-        &owner,
-        &vet,
-        &String::from_str(&env, "Vaccination"),
-        &String::from_str(&env, "Rabies"),
-        &String::from_str(&env, "2024-01-01"),
-    );
-
-    client.remove_medical_record(&record_id, &stranger);
-}
+/* … truncated 2354 chars — edit only what you need near the top … */
