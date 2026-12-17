@@ -875,7 +875,7 @@ fn raise_dispute_after_window_is_rejected() {
     assert_eq!(
         result,
         Err(Ok(Error::from_contract_error(
-            ContractError::DisputeWindowNotElapsed as u32,
+            ContractError::DisputeWindowElapsed as u32,
         )))
     );
 }

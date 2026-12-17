@@ -289,6 +289,8 @@ pub enum ContractError {
     TransferDisputed = 35,
     /// Returned when a dispute is raised after the dispute window has elapsed.
     DisputeWindowElapsed = 36,
+    /// Returned when a function argument is invalid (e.g. pet_id == 0 or empty reason).
+    InvalidInput = 37,
 }
 
 /// ======================================================

@@ -641,6 +641,111 @@ fn test_get_weight_entry_nonexistent_returns_none() {
     assert!(result.is_none());
 }
 
+#[test]
+fn test_get_weight_entry_correlates_with_paged_history() {
+    use soroban_sdk::testutils::Ledger;
+
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register_contract(None, KoraContract);
+    let client = KoraContractClient::new(&env, &contract_id);
+
+    let owner = Address::generate(&env);
+    let pet_1 = client.register_pet(
+        &owner,
+        &String::from_str(&env, "Bolt"),
+        &String::from_str(&env, "2022-06-01"),
+        &Gender::Male,
+        &Species::Dog,
+        &String::from_str(&env, "Husky"),
+        &String::from_str(&env, "White"),
+        &20u32,
+        &None,
+        &PrivacyLevel::Public,
+    );
+    let pet_2 = client.register_pet(
+        &owner,
+        &String::from_str(&env, "Milo"),
+        &String::from_str(&env, "2023-01-15"),
+        &Gender::Female,
+        &Species::Cat,
+        &String::from_str(&env, "Tabby"),
+        &String::from_str(&env, "Orange"),
+        &4u32,
+        &None,
+        &PrivacyLevel::Public,
+    );
+
+    // Interleaved writes across two pets with advancing ledger timestamps
+    let writes = [
+        (pet_1, 21u32),
+        (pet_2, 5u32),
+        (pet_1, 22u32),
+        (pet_1, 23u32),
+        (pet_2, 6u32),
+        (pet_1, 24u32),
+        (pet_2, 7u32),
+        (pet_1, 25u32),
+    ];
+
+    for (pid, weight) in writes {
+        env.ledger().with_mut(|l| {
+            l.timestamp += 100;
+        });
+        client.add_weight_entry(&pid, &weight);
+    }
+
+    // Multi-page history traversal for pet_1 (5 entries across 3 pages of size 2)
+    let mut seen_pet_1 = 0u32;
+    let mut offset = 0u64;
+    loop {
+        let page = client.get_weight_history_paged(&pet_1, &offset, &2u32);
+        if page.is_empty() {
+            break;
+        }
+        for entry in page.iter() {
+            let direct = client
+                .get_weight_entry(&entry.id)
+                .expect("every paged weight ID must resolve via get_weight_entry");
+            assert_eq!(direct.id, entry.id);
+            assert_eq!(direct.pet_id, pet_1);
+            assert_eq!(direct.weight, entry.weight);
+            assert_eq!(direct.recorded_at, entry.recorded_at);
+            assert_eq!(direct, entry);
+            seen_pet_1 += 1;
+        }
+        offset += page.len() as u64;
+    }
+    assert_eq!(seen_pet_1, 5);
+
+    // Multi-page history traversal for pet_2 (3 entries across 2 pages of size 2)
+    let mut seen_pet_2 = 0u32;
+    let mut offset_2 = 0u64;
+    loop {
+        let page = client.get_weight_history_paged(&pet_2, &offset_2, &2u32);
+        if page.is_empty() {
+            break;
+        }
+        for entry in page.iter() {
+            let direct = client
+                .get_weight_entry(&entry.id)
+                .expect("every paged weight ID must resolve via get_weight_entry");
+            assert_eq!(direct.id, entry.id);
+            assert_eq!(direct.pet_id, pet_2);
+            assert_eq!(direct.weight, entry.weight);
+            assert_eq!(direct.recorded_at, entry.recorded_at);
+            assert_eq!(direct, entry);
+            seen_pet_2 += 1;
+        }
+        offset_2 += page.len() as u64;
+    }
+    assert_eq!(seen_pet_2, 3);
+
+    // Unknown ID returns None
+    assert!(client.get_weight_entry(&9999u64).is_none());
+}
+
 // --- VERSIONED NUTRITION TESTS ---
 
 #[test]

@@ -7655,7 +7655,7 @@ impl KoraContract {
     }
 
     pub fn cancel_pet_transfer(env: Env, id: u64) {
-        let pet = env
+        let mut pet = env
             .storage()
             .instance()
             .get::<DataKey, Pet>(&DataKey::Pet(id))
@@ -7674,6 +7674,9 @@ impl KoraContract {
         env.storage()
             .instance()
             .remove(&DataKey::PendingPetTransfer(id));
+        pet.new_owner = pet.owner.clone();
+        pet.updated_at = env.ledger().timestamp();
+        Self::store_pet(&env, id, &pet);
         env.events().publish(
             (String::from_str(&env, "PetTransferCancelled"), id),
             id,
