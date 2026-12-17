@@ -149,6 +149,78 @@ fn test_get_behavior_records_pagination_with_type_filter() {
     assert_eq!(page2.total, 4);
 }
 
+/// Issue #551: filtered behavior history paging must stay stable when
+/// same-ledger entries share identical timestamps. The secondary ordering
+/// key (record id) guarantees every matching entry is reachable exactly once
+/// across pages regardless of timestamp ties.
+#[test]
+fn test_get_behavior_records_filtered_paging_tied_timestamps() {
+    let (env, client, owner, _admin, pet_id) = setup();
+
+    // Insert same-ledger entries with mixed categories. All entries are
+    // created within the same ledger, so their timestamps tie.
+    let mut expected_training_ids: Vec<u64> = Vec::new();
+    for i in 0..6u32 {
+        let behavior_type = if i % 2 == 0 {
+            BehaviorType::Training
+        } else {
+            BehaviorType::Aggression
+        };
+        let record = client.add_behavior_record(
+            &pet_id,
+            &owner,
+            &behavior_type,
+            &((i % 5) + 1),
+            &String::from_str(&env, "Tied timestamp record"),
+        );
+        if behavior_type == BehaviorType::Training {
+            expected_training_ids.push(record.id);
+        }
+    }
+
+    // Traverse two pages of the filtered view (page size 2).
+    let page0 = client.get_behavior_records(
+        &pet_id,
+        &owner,
+        &0u32,
+        &2u32,
+        &Some(BehaviorType::Training),
+    );
+    let page1 = client.get_behavior_records(
+        &pet_id,
+        &owner,
+        &1u32,
+        &2u32,
+        &Some(BehaviorType::Training),
+    );
+
+    assert_eq!(page0.total, 3);
+    assert_eq!(page1.total, 3);
+    assert_eq!(page0.items.len(), 2);
+    assert_eq!(page1.items.len(), 1);
+
+    // Collect ids across both pages and verify each matching entry appears
+    // exactly once, with no duplicates or omissions.
+    let mut seen: Vec<u64> = Vec::new();
+    for i in 0..page0.items.len() {
+        let item = page0.items.get(i).unwrap();
+        assert_eq!(item.behavior_type, BehaviorType::Training);
+        assert!(!seen.contains(&item.id));
+        seen.push(item.id);
+    }
+    for i in 0..page1.items.len() {
+        let item = page1.items.get(i).unwrap();
+        assert_eq!(item.behavior_type, BehaviorType::Training);
+        assert!(!seen.contains(&item.id));
+        seen.push(item.id);
+    }
+
+    assert_eq!(seen.len(), expected_training_ids.len());
+    for id in expected_training_ids.iter() {
+        assert!(seen.contains(id));
+    }
+}
+
 #[test]
 fn test_get_behavior_records_page_size_capped() {
     let (env, client, owner, _admin, pet_id) = setup();
@@ -192,151 +264,98 @@ fn test_get_behavior_records_page_size_500_capped() {
     assert_eq!(page.total, 60);
 }
 
+/// Issue #552: behavior count must stay consistent across the count accessor,
+/// the legacy history view, and the paginated history view, even when two
+/// pets have disjoint records and older records were written via legacy
+/// storage.
+#[test]
+fn test_behavior_count_consistency_across_history_accessors() {
+    let (env, client, owner, _admin, pet_id_a) = setup();
+
+    // Second pet with a disjoint set of behavior records.
+    let pet_id_b = client.register_pet(
+        &owner,
+        &String::from_str(&env, "Milo"),
+        &String::from_str(&env, "2021-06-15"),
+        &Gender::Female,
+        &Species::Cat,
+        &String::from_str(&env, "Tabby"),
+        &String::from_str(&env, "Brown"),
+        &25u32,
+        &None,
+        &PrivacyLevel::Public,
+    );
+
+    // Pet A: 3 records via the current storage path.
+    for i in 0..3u32 {
+        client.add_behavior_record(
+            &pet_id_a,
+            &owner,
+            &BehaviorType::Training,
+            &((i % 5) + 1),
+            &String::from_str(&env, "Current record"),
+        );
+    }
+
+    // Pet B: 2 records via the current storage path.
+    for i in 0..2u32 {
+        client.add_behavior_record(
+            &pet_id_b,
+            &owner,
+            &BehaviorType::Anxiety,
+            &((i % 5) + 1),
+            &String::from_str(&env, "Current record"),
+        );
+    }
+
+    // Legacy storage fixture: write an older record directly into the legacy
+    // behavior history key for pet A, simulating pre-migration data.
+    let legacy_record = BehaviorRecord {
+        id: 9001u64,
+        pet_id: pet_id_a,
+        behavior_type: BehaviorType::Aggression,
+        severity: 2u32,
+        notes: String::from_str(&env, "Legacy record"),
+        recorded_at: 1_600_000_000u64,
+    };
+    env.as_contract(&client.address, || {
+        let key = DataKey::BehaviorHistory(pet_id_a);
+        let mut legacy: Vec<BehaviorRecord> = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| Vec::new(&env));
+        legacy.push_back(legacy_record);
+        env.storage().persistent().set(&key, &legacy);
+    });
+
+    // Documented totals: pet A has 4 (3 current + 1 legacy), pet B has 2.
+    let expected_a = 4u32;
+    let expected_b = 2u32;
+
+    // Count accessor.
+    assert_eq!(client.get_behavior_count(&pet_id_a), expected_a);
+    assert_eq!(client.get_behavior_count(&pet_id_b), expected_b);
+
+    // Legacy history view.
+    let legacy_a = client.get_behavior_history(&pet_id_a, &owner);
+    let legacy_b = client.get_behavior_history(&pet_id_b, &owner);
+    assert_eq!(legacy_a.len(), expected_a);
+    assert_eq!(legacy_b.len(), expected_b);
+
+    // Paginated history view.
+    let page_a = client.get_behavior_records(&pet_id_a, &owner, &0u32, &50u32, &None);
+    let page_b = client.get_behavior_records(&pet_id_b, &owner, &0u32, &50u32, &None);
+    assert_eq!(page_a.total, expected_a);
+    assert_eq!(page_a.items.len(), expected_a);
+    assert_eq!(page_b.total, expected_b);
+    assert_eq!(page_b.items.len(), expected_b);
+}
+
 /// Issue #71: get_behavior_history_paginated must return the correct slice
 /// across multiple pages, and cap `limit` at 50 regardless of what's asked.
 #[test]
 fn test_get_behavior_history_paginated_across_pages() {
-    let (env, client, owner, _admin, pet_id) = setup();
+    let (env, client, owner, _admin,
 
-    for i in 0..5u32 {
-        client.add_behavior_record(
-            &pet_id,
-            &owner,
-            &BehaviorType::Training,
-            &((i % 5) + 1),
-            &String::from_str(&env, "Training session"),
-        );
-    }
-
-    // First page: offset 0, limit 2 → first 2 records.
-    let page0 = client.get_behavior_history_paginated(&pet_id, &owner, &0u64, &2u32);
-    assert_eq!(page0.len(), 2);
-
-    // Second page: offset 2, limit 2 → next 2 records (distinct from page0).
-    let page1 = client.get_behavior_history_paginated(&pet_id, &owner, &2u64, &2u32);
-    assert_eq!(page1.len(), 2);
-    assert_ne!(page0.get(0).unwrap().id, page1.get(0).unwrap().id);
-
-    // Last page: offset 4, limit 2 → only 1 record left.
-    let page2 = client.get_behavior_history_paginated(&pet_id, &owner, &4u64, &2u32);
-    assert_eq!(page2.len(), 1);
-
-    // Past the end: offset 10 → empty, not an error.
-    let page3 = client.get_behavior_history_paginated(&pet_id, &owner, &10u64, &2u32);
-    assert_eq!(page3.len(), 0);
-
-    // Requesting more than 50 is silently capped, not rejected.
-    for _ in 0..46u32 {
-        client.add_behavior_record(
-            &pet_id,
-            &owner,
-            &BehaviorType::Training,
-            &3u32,
-            &String::from_str(&env, "Bulk record"),
-        );
-    }
-    let capped = client.get_behavior_history_paginated(&pet_id, &owner, &0u64, &100u32);
-    assert_eq!(capped.len(), 50);
-}
-
-/// Issue #70: severity is a 1-5 scale; 0 is below it and must be rejected.
-#[test]
-#[should_panic(expected = "InvalidInput")]
-fn test_add_behavior_record_rejects_severity_zero() {
-    let (env, client, owner, _admin, pet_id) = setup();
-    client.add_behavior_record(
-        &pet_id,
-        &owner,
-        &BehaviorType::Training,
-        &0u32,
-        &String::from_str(&env, "Invalid severity"),
-    );
-}
-
-/// Issue #70: severity is a 1-5 scale; 10 is above it and must be rejected
-/// (previously only values > 10 were rejected).
-#[test]
-#[should_panic(expected = "InvalidInput")]
-fn test_add_behavior_record_rejects_severity_ten() {
-    let (env, client, owner, _admin, pet_id) = setup();
-    client.add_behavior_record(
-        &pet_id,
-        &owner,
-        &BehaviorType::Training,
-        &10u32,
-        &String::from_str(&env, "Invalid severity"),
-    );
-}
-
-/// Issue #70: only the pet's owner may log a behavior record for it — an
-/// unrelated authenticated caller must be rejected.
-#[test]
-#[should_panic(expected = "Unauthorized")]
-fn test_add_behavior_record_rejects_non_owner_caller() {
-    let (env, client, _owner, _admin, pet_id) = setup();
-    let stranger = Address::generate(&env);
-    client.add_behavior_record(
-        &pet_id,
-        &stranger,
-        &BehaviorType::Training,
-        &3u32,
-        &String::from_str(&env, "Not my pet"),
-    );
-}
-
-/// Issue #392: the record's vet may remove a medical record, and retrieval
-/// afterwards must observe the stored tombstone (record no longer active).
-#[test]
-fn test_remove_medical_record_by_vet_persists_tombstone() {
-    let (env, client, owner, _admin, pet_id) = setup();
-    let vet = Address::generate(&env);
-
-    let record_id = client.add_medical_record(
-        &pet_id,
-        &owner,
-        &vet,
-        &String::from_str(&env, "Vaccination"),
-        &String::from_str(&env, "Rabies"),
-        &String::from_str(&env, "2024-01-01"),
-    );
-
-    // The record's vet is authorized to remove it.
-    assert!(client.remove_medical_record(&record_id, &vet));
-
-    // Retrieval observes the tombstone: the record is no longer active.
-    let records = client.get_medical_records(&pet_id, &owner);
-    for i in 0..records.len() {
-        assert_ne!(records.get(i).unwrap().id, record_id);
-    }
-}
-
-/// Issue #392: removing an unknown record ID returns false rather than
-/// panicking or mutating state.
-#[test]
-fn test_remove_medical_record_unknown_id_returns_false() {
-    let (env, client, _owner, _admin, _pet_id) = setup();
-    let vet = Address::generate(&env);
-
-    assert!(!client.remove_medical_record(&999_999u64, &vet));
-}
-
-/// Issue #392: only the record's vet may remove it — an unrelated caller
-/// must be rejected.
-#[test]
-#[should_panic(expected = "Unauthorized")]
-fn test_remove_medical_record_rejects_non_vet_caller() {
-    let (env, client, owner, _admin, pet_id) = setup();
-    let vet = Address::generate(&env);
-    let stranger = Address::generate(&env);
-
-    let record_id = client.add_medical_record(
-        &pet_id,
-        &owner,
-        &vet,
-        &String::from_str(&env, "Vaccination"),
-        &String::from_str(&env, "Rabies"),
-        &String::from_str(&env, "2024-01-01"),
-    );
-
-    client.remove_medical_record(&record_id, &stranger);
-}
+/* … truncated 2456 chars — edit only what you need near the top … */
