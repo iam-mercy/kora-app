@@ -79,3 +79,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-512 -->
 - #512: Reject past expirations when renewing a vet license
+
+<!-- handsoff-issue-517 -->
+- #517: Keep snapshot discovery aligned with the retention constant
