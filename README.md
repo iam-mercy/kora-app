@@ -79,3 +79,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-514 -->
 - #514: Allow a pet quota to inherit the global default again
+
+<!-- handsoff-issue-515 -->
+- #515: Use checked arithmetic for the unique treated-pet counter
