@@ -73,3 +73,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-438 -->
 - #438: Subscription expiry must free capacity without deleting live matches
+
+<!-- handsoff-issue-538 -->
+- #538: Pin admin list ordering and membership after a removal
