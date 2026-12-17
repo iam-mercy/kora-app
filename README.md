@@ -79,3 +79,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-557 -->
 - #557: Expose the effective waiting period for a species
+
+<!-- handsoff-issue-558 -->
+- #558: Publish adoption approval state changes for indexers
