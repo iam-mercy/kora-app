@@ -74,11 +74,5 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 <!-- handsoff-issue-438 -->
 - #438: Subscription expiry must free capacity without deleting live matches
 
-<!-- handsoff-issue-527 -->
-- #527: Define rounding at the expected lifespan boundary
-
-<!-- handsoff-issue-528 -->
-- #528: Test that a new edit follows a nutrition rollback
-
-<!-- handsoff-issue-529 -->
-- #529: Pin UTC day isolation for feeding totals
+<!-- handsoff-issue-550 -->
+- #550: Reconcile attachment counts with removal and record purge
