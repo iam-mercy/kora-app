@@ -82,3 +82,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-520 -->
 - #520: Document how lowering a quota affects existing usage
+
+<!-- handsoff-issue-521 -->
+- #521: Page through nutrition version history without loading every version
