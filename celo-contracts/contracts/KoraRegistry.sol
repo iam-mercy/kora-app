@@ -56,7 +56,7 @@ contract KoraRegistry is Pausable {
     /// @param name    Pet's name.
     /// @param species Species (e.g. "Dog", "Cat").
     /// @param breed   Breed descriptor.
-    /// @param birthday Date of birth string.
+    /// @param birthday Date of birth string (client convention: YYYY-MM-DD; on-chain enforces <= MAX_SHORT_LEN bytes only).
     /// @param active  False when the pet has been deactivated.
     /// @param pendingOwner Proposed recipient awaiting acceptance.
     struct Pet {
@@ -300,6 +300,8 @@ contract KoraRegistry is Pausable {
     // -------------------------------------------------------------------------
 
     /// @notice Register a new pet for the caller.
+    /// @dev    On-chain validation only bounds `birthday` to `MAX_SHORT_LEN` (64 bytes) and does not enforce a date format.
+    ///         Clients should use `YYYY-MM-DD` (ISO 8601 calendar date) by convention.
     function registerPet(
         string calldata name,
         string calldata species,
