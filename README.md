@@ -79,3 +79,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-577 -->
 - #577: Restore the three-argument Celo date-range query ABI
+
+<!-- handsoff-issue-578 -->
+- #578: Document Celo owner pagination consistency across transfers
