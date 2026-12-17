@@ -79,3 +79,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-573 -->
 - #573: Pin escrow readback through settlement
+
+<!-- handsoff-issue-574 -->
+- #574: Restore callable Celo pause and resume entrypoints
