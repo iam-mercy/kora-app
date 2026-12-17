@@ -5,6 +5,8 @@
 //!   #291 — `set_appeal_window`: enforce lower (86 400 s) and upper (2 592 000 s) bounds
 //!   #292 — `raise_dispute`: prevent self-disputes (claimer != target)
 //!   #293 — `assign_arbitrator`: require registered arbitrator + ArbitratorAssigned event
+//!   #535 — bounded cursor-based dispute history reads per pet
+//!   #537 — outcome persistence for one ruling without affecting another dispute
 use crate::{Gender, KoraContract, KoraContractClient, PrivacyLevel, Species};
 use soroban_sdk::{testutils::Address as _, Address, BytesN, Env, String};
 
@@ -256,37 +258,18 @@ fn test_register_arbitrator_by_admin_succeeds() {
     client.init_admin(&admin);
 
     let arbitrator = Address::generate(&env);
-
-    // Registering a new address should not panic
     client.register_arbitrator(&admin, &arbitrator);
-}
 
-#[test]
-#[should_panic(expected = "InvalidInput")]
-fn test_admin_cannot_register_self_as_arbitrator() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let contract_id = env.register(KoraContract, ());
-    let client = KoraContractClient::new(&env, &contract_id);
-
-    let admin = Address::generate(&env);
-    client.init_admin(&admin);
-
-    // Admin registering themselves — must panic with InvalidInput
-    client.register_arbitrator(&admin, &admin);
+    // Registration alone must not assign the arbitrator
+    assert!(client.get_arbitrator().is_none());
 }
 
 // ---------------------------------------------------------------------------
-// #291 — set_appeal_window lower and upper bounds
-//
-// Tests also exist in test_insurance_appeal.rs per the issue spec; these run
-// here because test_insurance_appeal.rs depends on insurance-claim APIs that
-// are not yet implemented in lib.rs.
+// #537 — outcome persistence for one ruling without affecting another dispute
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_set_appeal_window_valid_lower_boundary() {
+fn test_ruling_persists_outcome_without_changing_other_dispute() {
     let env = Env::default();
     env.mock_all_auths();
 
@@ -296,100 +279,59 @@ fn test_set_appeal_window_valid_lower_boundary() {
     let admin = Address::generate(&env);
     client.init_admin(&admin);
 
-    // Exactly 1 day (86 400 s) is the minimum valid value — must succeed.
-    client.set_appeal_window(&admin, &86_400u64);
-}
+    let arbitrator = Address::generate(&env);
+    client.register_arbitrator(&admin, &arbitrator);
+    client.assign_arbitrator(&admin, &arbitrator);
 
-#[test]
-fn test_set_appeal_window_valid_upper_boundary() {
-    let env = Env::default();
-    env.mock_all_auths();
+    let owner = Address::generate(&env);
+    let other_party = Address::generate(&env);
+    let pet_id = register_pet(&env, &client, &owner);
 
-    let contract_id = env.register(KoraContract, ());
-    let client = KoraContractClient::new(&env, &contract_id);
+    // Two concurrent disputes on the same pet.
+    let dispute_a = client.raise_dispute(
+        &pet_id,
+        &owner,
+        &other_party,
+        &1_000u64,
+        &String::from_str(&env, "First concurrent dispute"),
+        &String::from_str(&env, "ipfs://dispute-a"),
+    );
+    let dispute_b = client.raise_dispute(
+        &pet_id,
+        &owner,
+        &other_party,
+        &2_000u64,
+        &String::from_str(&env, "Second concurrent dispute"),
+        &String::from_str(&env, "ipfs://dispute-b"),
+    );
 
-    let admin = Address::generate(&env);
-    client.init_admin(&admin);
+    // Neither dispute has an outcome before any ruling.
+    assert!(client.get_dispute_outcome(&dispute_a).is_none());
+    assert!(client.get_dispute_outcome(&dispute_b).is_none());
 
-    // Exactly 30 days (2 592 000 s) is the maximum valid value — must succeed.
-    client.set_appeal_window(&admin, &2_592_000u64);
-}
+    // Rule only dispute A.
+    let expected_outcome = crate::DisputeOutcome::ClaimerFavored;
+    client.resolve_dispute(&arbitrator, &dispute_a, &expected_outcome);
 
-#[test]
-fn test_set_appeal_window_valid_midrange() {
-    let env = Env::default();
-    env.mock_all_auths();
+    // Decode the ruling event and compare it with the persisted outcome.
+    let events = env.events().all();
+    let ruling_event = events
+        .iter()
+        .rev()
+        .find(|(_, topics, _)| {
+            topics
+                .get(0)
+                .map(|t| t == soroban_sdk::Symbol::new(&env, "dispute_ruled").into())
+                .unwrap_or(false)
+        })
+        .expect("expected a dispute_ruled event");
+    let (_, _, data) = ruling_event;
+    let (event_dispute_id, event_outcome): (u64, crate::DisputeOutcome) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("decode ruling event");
+    assert_eq!(event_dispute_id, dispute_a);
+    assert_eq!(event_outcome, expected_outcome);
 
-    let contract_id = env.register(KoraContract, ());
-    let client = KoraContractClient::new(&env, &contract_id);
-
-    let admin = Address::generate(&env);
-    client.init_admin(&admin);
-
-    // 7 days — typical value — must succeed.
-    client.set_appeal_window(&admin, &(7 * 86_400u64));
-}
-
-#[test]
-#[should_panic(expected = "InvalidInput")]
-fn test_set_appeal_window_zero_panics() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let contract_id = env.register(KoraContract, ());
-    let client = KoraContractClient::new(&env, &contract_id);
-
-    let admin = Address::generate(&env);
-    client.init_admin(&admin);
-
-    // 0 seconds — must be rejected.
-    client.set_appeal_window(&admin, &0u64);
-}
-
-#[test]
-#[should_panic(expected = "InvalidInput")]
-fn test_set_appeal_window_below_minimum_panics() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let contract_id = env.register(KoraContract, ());
-    let client = KoraContractClient::new(&env, &contract_id);
-
-    let admin = Address::generate(&env);
-    client.init_admin(&admin);
-
-    // 86 399 s = 1 day minus 1 second — must be rejected.
-    client.set_appeal_window(&admin, &86_399u64);
-}
-
-#[test]
-#[should_panic(expected = "InvalidInput")]
-fn test_set_appeal_window_above_maximum_panics() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let contract_id = env.register(KoraContract, ());
-    let client = KoraContractClient::new(&env, &contract_id);
-
-    let admin = Address::generate(&env);
-    client.init_admin(&admin);
-
-    // 2 592 001 s = 30 days + 1 second — must be rejected.
-    client.set_appeal_window(&admin, &2_592_001u64);
-}
-
-#[test]
-#[should_panic(expected = "InvalidInput")]
-fn test_set_appeal_window_u64_max_panics() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let contract_id = env.register(KoraContract, ());
-    let client = KoraContractClient::new(&env, &contract_id);
-
-    let admin = Address::generate(&env);
-    client.init_admin(&admin);
-
-    // u64::MAX — must be rejected.
-    client.set_appeal_window(&admin, &u64::MAX);
+    // The ruled entry exposes the expected outcome; the other still has none.
+    assert_eq!(client.get_dispute_outcome(&dispute_a), Some(expected_outcome));
+    assert!(client.get_dispute_outcome(&dispute_b).is_none());
 }

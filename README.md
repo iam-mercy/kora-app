@@ -74,11 +74,5 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 <!-- handsoff-issue-438 -->
 - #438: Subscription expiry must free capacity without deleting live matches
 
-<!-- handsoff-issue-560 -->
-- #560: Pin optional organization approval semantics in the pending view
-
-<!-- handsoff-issue-561 -->
-- #561: Verify that changing the default leaves existing adoption deadlines fixed
-
-<!-- handsoff-issue-562 -->
-- #562: Emit an event for changes to species adoption overrides
+<!-- handsoff-issue-550 -->
+- #550: Reconcile attachment counts with removal and record purge

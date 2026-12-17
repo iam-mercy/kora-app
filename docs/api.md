@@ -15,7 +15,7 @@ The following functions are guaranteed to have no side effects. They do not writ
 | `is_pet_active` | Returns whether a pet is active |
 | `get_pet_owner` | Returns the owner address for a pet |
 | `get_pet_photos` | Returns all photo hashes for a pet |
-| `get_pet_photo_count` | Returns photo count |
+| `get_pet_photo_count` | Returns photo count (see [Pet photo count](#pet-photo-count)) |
 | `get_pet_photos_paginated` | Returns paginated photo hashes |
 | `get_total_pets` | Returns global pet count |
 | `get_species_count` | Returns pet count for a species |
@@ -46,6 +46,32 @@ The following functions are guaranteed to have no side effects. They do not writ
 | `export_access_log` | Exports the access log for a pet (owner/admin only) |
 
 > **Audit note:** All `log_access` (storage write) calls were removed from the above functions. Write functions (`add_medical_record`, `update_pet_profile`, `grant_access`, `revoke_access`, `add_attachment`, etc.) retain their access log writes.
+
+## Pet photo count
+
+`get_pet_photo_count(pet_id)` is a pure read that takes no caller parameter and
+returns a `u32`. It is separate from `get_pet_photos` / `get_pet_photos_paginated`,
+which return the photo hashes themselves.
+
+Because the count is returned as a plain `u32` rather than an `Option`, a zero
+result is ambiguous:
+
+- **Existing pet with no photos:** returns `0`.
+- **Missing pet (unknown `pet_id`):** also returns `0`.
+
+Clients that need to distinguish these cases must check pet existence separately
+(for example via `get_pet_data` or `is_pet_active`) before treating `0` as
+"no photos". A populated pet returns the number of stored photo hashes.
+
+```rust
+// Distinguish an empty pet from a missing pet
+let count = client.get_pet_photo_count(&pet_id);
+if count == 0 && client.get_pet_data(&pet_id).is_none() {
+    // pet does not exist
+} else {
+    // pet exists; count is the number of photos (0 means no photos)
+}
+```
 
 ## Grooming, Nutrition, and Rating Functions
 
@@ -205,8 +231,4 @@ if let Some(health) = summary {
 }
 ```
 
-### Performance Benefits
-
-**Without Batch Operation
-
-/* … truncated 1749 chars — edit only what you need near the top … */
+### Performance Benefi
