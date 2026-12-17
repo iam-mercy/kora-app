@@ -27,4 +27,29 @@ async function assertContractDeployed(provider, address, networkName) {
   }
 }
 
-module.exports = { validateContractAddress, assertContractDeployed };
+// Finds the registry's PetRegistered event in a receipt, skipping unrelated
+// local logs (decoded non-registration events and undecodable logs).
+function findPetRegisteredEvent(receipt, registryInterface, registryAddress) {
+  if (!receipt || !Array.isArray(receipt.logs)) {
+    return null;
+  }
+  const target = registryAddress ? ethers.getAddress(registryAddress) : null;
+  for (const log of receipt.logs) {
+    if (target && log.address && ethers.getAddress(log.address) !== target) {
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = registryInterface.parseLog(log);
+    } catch {
+      // Undecodable log (e.g. unrelated event or malformed data) — skip it.
+      continue;
+    }
+    if (parsed && parsed.name === "PetRegistered") {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+module.exports = { validateContractAddress, assertContractDeployed, findPetRegisteredEvent };
