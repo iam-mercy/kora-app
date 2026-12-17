@@ -74,11 +74,5 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 <!-- handsoff-issue-438 -->
 - #438: Subscription expiry must free capacity without deleting live matches
 
-<!-- handsoff-issue-547 -->
-- #547: Pin the unique pet metric across records and vaccinations
-
-<!-- handsoff-issue-548 -->
-- #548: Exercise microchip lookup with case and whitespace variants
-
-<!-- handsoff-issue-549 -->
-- #549: Pin public lookup behavior after a tag is unlinked and replaced
+<!-- handsoff-issue-550 -->
+- #550: Reconcile attachment counts with removal and record purge
