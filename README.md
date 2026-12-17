@@ -79,3 +79,6 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Kora contributors. Both `celo-co
 
 <!-- handsoff-issue-565 -->
 - #565: Document exact expiry equality for transfer cancellation
+
+<!-- handsoff-issue-567 -->
+- #567: Preserve deterministic event order for batch transfers
