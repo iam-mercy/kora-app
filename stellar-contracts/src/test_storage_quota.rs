@@ -646,6 +646,55 @@ fn test_storage_usage_increments_on_attachment() {
     assert_eq!(usage_after.current_count, 2);
 }
 
+// ============================================================
+// Issue #554 — Pet quota reporting against inherited and custom limits
+// ============================================================
+
+#[test]
+fn test_get_storage_usage_inherited_vs_custom_quota_with_global_update() {
+    let (env, client, admin, owner) = setup_env();
+    let inherited_pet_id = register_test_pet(&client, &env, &owner);
+    let custom_pet_id = register_test_pet(&client, &env, &owner);
+    let vet = register_vet(&client, &env, &admin);
+
+    // Give custom_pet_id an explicit per-pet quota while inherited_pet_id uses global default
+    client.set_pet_storage_quota(&admin, &custom_pet_id, &5);
+
+    // Record equal usage (1 medical record each) on both pets
+    for pet_id in [inherited_pet_id, custom_pet_id] {
+        client.add_medical_record(
+            &pet_id,
+            &vet,
+            &String::from_str(&env, "Checkup"),
+            &String::from_str(&env, "Healthy"),
+            &Vec::new(&env),
+            &String::from_str(&env, "Notes"),
+        );
+    }
+
+    // Before global update: equal measured usage, inherited vs custom quota
+    let inherited_before = client.get_storage_usage(&inherited_pet_id);
+    assert_eq!(inherited_before.pet_id, inherited_pet_id);
+    assert_eq!(inherited_before.current_count, 1);
+    assert_eq!(inherited_before.quota, 1000); // DEFAULT_STORAGE_QUOTA
+
+    let custom_before = client.get_storage_usage(&custom_pet_id);
+    assert_eq!(custom_before.pet_id, custom_pet_id);
+    assert_eq!(custom_before.current_count, 1);
+    assert_eq!(custom_before.quota, 5);
+
+    // Update global quota and re-read both responses
+    client.set_global_storage_quota(&admin, &25);
+
+    let inherited_after = client.get_storage_usage(&inherited_pet_id);
+    assert_eq!(inherited_after.current_count, 1);
+    assert_eq!(inherited_after.quota, 25);
+
+    let custom_after = client.get_storage_usage(&custom_pet_id);
+    assert_eq!(custom_after.current_count, 1);
+    assert_eq!(custom_after.quota, 5);
+}
+
 /// Adding an attachment when the pet's storage quota is depleted must fail
 /// with `StorageQuotaExceeded`.
 #[test]
