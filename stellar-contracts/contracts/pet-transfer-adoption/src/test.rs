@@ -1887,3 +1887,114 @@ fn create_pet_succeeds_for_positive_pet_id() {
     client.create_pet(&1u64, &owner);
     assert_eq!(client.get_current_owner(&1u64), owner);
 }
+
+// ---- Issue #555: Bounded adoption ownership history pages ----
+
+#[test]
+fn get_ownership_history_page_reconstructs_full_history_in_order() {
+    let (env, owner1, owner2, pet_id) = setup();
+    let owner3 = Address::generate(&env);
+    let owner4 = Address::generate(&env);
+    let owner5 = Address::generate(&env);
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    client.create_pet(&pet_id, &owner1);
+
+    // Perform 4 transfers to build a multi-record chronological ownership history
+    let recipients = [&owner2, &owner3, &owner4, &owner5];
+    for next in recipients.iter() {
+        client.initiate_transfer(&pet_id, next);
+        client.accept_transfer(&pet_id);
+        env.ledger().with_mut(|l| {
+            l.timestamp += DISPUTE_WINDOW_SECONDS + 1;
+        });
+        client.finalize_transfer(&pet_id, next);
+    }
+
+    let full_history = client.get_ownership_history(&pet_id);
+    assert_eq!(full_history.len(), 5);
+
+    // Zero limit returns an empty page
+    assert_eq!(client.get_ownership_history_page(&pet_id, &0u64, &0u32).len(), 0);
+
+    // Reconstruct in pages of 2 (pages: [0..2], [2..4], [4..5], then empty terminal page)
+    let mut reconstructed = Vec::new(&env);
+    let mut offset = 0u64;
+    let page_size = 2u32;
+    loop {
+        let page = client.get_ownership_history_page(&pet_id, &offset, &page_size);
+        if page.is_empty() {
+            break;
+        }
+        for record in page.iter() {
+            reconstructed.push_back(record);
+        }
+        offset += page.len() as u64;
+    }
+
+    assert_eq!(reconstructed, full_history);
+    // Predictable empty terminal page beyond total length
+    assert!(client.get_ownership_history_page(&pet_id, &5u64, &2u32).is_empty());
+    assert!(client.get_ownership_history_page(&pet_id, &100u64, &10u32).is_empty());
+}
+
+// ---- Issue #556: Clear species adoption waiting period override ----
+
+#[test]
+fn clear_species_adoption_config_requires_admin_auth() {
+    let (env, owner, _, _) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    client.set_adoption_config(&7u32, &owner);
+    let dog = String::from_str(&env, "dog");
+    client.set_species_adoption_config(&dog, &14u32);
+
+    env.mock_auths(&[]);
+    let result = client.try_clear_species_adoption_config(&dog);
+    assert!(result.is_err());
+
+    // Override must remain intact after unauthorized clear attempt
+    assert_eq!(client.get_species_adoption_config(&dog), Some(14u32));
+}
+
+#[test]
+fn species_waiting_period_zero_override_clear_and_global_inheritance() {
+    let (env, owner, _, _) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    let dog = String::from_str(&env, "dog");
+    let cat = String::from_str(&env, "cat");
+
+    // Global waiting period is 7 days
+    client.set_adoption_config(&7u32, &owner);
+    assert_eq!(client.get_species_adoption_config(&dog), None);
+    assert_eq!(client.get_effective_species_waiting_period(&dog), 7u32);
+
+    // Explicit 0-day override for "dog" and 14-day override for "cat"
+    client.set_species_adoption_config(&dog, &0u32);
+    client.set_species_adoption_config(&cat, &14u32);
+    assert_eq!(client.get_species_adoption_config(&dog), Some(0u32));
+    assert_eq!(client.get_effective_species_waiting_period(&dog), 0u32);
+    assert_eq!(client.get_species_adoption_config(&cat), Some(14u32));
+    assert_eq!(client.get_effective_species_waiting_period(&cat), 14u32);
+
+    // Updating global config does not affect explicit 0-day override
+    client.update_adoption_config(&10u32);
+    assert_eq!(client.get_effective_species_waiting_period(&dog), 0u32);
+    assert_eq!(client.get_effective_species_waiting_period(&cat), 14u32);
+
+    // Clear "dog" override: it inherits global config again, while "cat" stays intact
+    client.clear_species_adoption_config(&dog);
+    assert_eq!(client.get_species_adoption_config(&dog), None);
+    assert_eq!(client.get_effective_species_waiting_period(&dog), 10u32);
+    assert_eq!(client.get_species_adoption_config(&cat), Some(14u32));
+    assert_eq!(client.get_effective_species_waiting_period(&cat), 14u32);
+
+    // Subsequent global config changes apply to "dog" but not to "cat"
+    client.update_adoption_config(&21u32);
+    assert_eq!(client.get_effective_species_waiting_period(&dog), 21u32);
+    assert_eq!(client.get_effective_species_waiting_period(&cat), 14u32);
+}
