@@ -612,3 +612,50 @@ fn test_concurrent_activities_different_pets() {
     assert!(result2.is_err());
     assert!(id2 > id1);
 }
+
+// --- MAINTENANCE: purge_expired_idempotency_keys ---
+
+/// A dangling index entry (index points to a key that has no corresponding
+/// timestamp in storage) must be treated as expired and removed by
+/// `purge_expired_idempotency_keys`. Before the fix this would have been
+/// retained indefinitely because `unwrap_or(false)` treated a missing
+/// timestamp as "not expired".
+#[test]
+fn test_purge_removes_dangling_index_entry() {
+    let (env, client, admin, _owner, _pet_id) = setup_env();
+
+    // Inject a dangling index entry: the index points to a key that has no
+    // timestamp entry in storage, simulating a data entry that was removed
+    // while the index was not.
+    let dangling_key = soroban_sdk::Bytes::from_array(&env, &[0xde, 0xad, 0xbe, 0xef]);
+    env.as_contract(client.address.as_ref(), || {
+        // Write the index entry but deliberately omit the matching
+        // ActivityIdempotencyKey entry.
+        env.storage().instance().set(
+            &ActivityKey::ActivityIdempotencyKeyIndex(1u64),
+            &dangling_key,
+        );
+        env.storage()
+            .instance()
+            .set(&ActivityKey::ActivityIdempotencyKeyCount, &1u64);
+    });
+
+    let purged = client.purge_expired_idempotency_keys(&admin);
+
+    // The dangling entry must have been removed, not retained.
+    assert_eq!(purged, 1, "dangling index entry must be counted as purged");
+
+    // The active count must now be zero — the dangling entry was not
+    // reinserted into the compact index.
+    env.as_contract(client.address.as_ref(), || {
+        let active: u64 = env
+            .storage()
+            .instance()
+            .get(&ActivityKey::ActivityIdempotencyKeyCount)
+            .unwrap_or(0);
+        assert_eq!(
+            active, 0,
+            "dangling entry must not be reinserted into the index"
+        );
+    });
+}

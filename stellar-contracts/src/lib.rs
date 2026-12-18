@@ -393,6 +393,20 @@ const MAX_INSURANCE_PROVIDER_LEN: u32 = 100;
 /// Maximum byte length of an insurance coverage type string. (Issue #459)
 const MAX_INSURANCE_COVERAGE_TYPE_LEN: u32 = 50;
 
+/// Fallback base premium used by [`KoraContract::get_premium_estimate`] when
+/// no policy has been registered for the pet. Callers should treat an estimate
+/// built on this value as a rough floor, not a quote derived from real policy
+/// data.
+pub const ESTIMATE_FALLBACK_PREMIUM: u64 = 1_000;
+
+/// Multiplier applied to the base premium for [`PremiumTier::Standard`]
+/// estimates. The result is saturated at [`u64::MAX`].
+const ESTIMATE_STANDARD_MULTIPLIER: u64 = 2;
+
+/// Multiplier applied to the base premium for [`PremiumTier::Premium`]
+/// estimates. The result is saturated at [`u64::MAX`].
+const ESTIMATE_PREMIUM_MULTIPLIER: u64 = 3;
+
 /// Maximum allowed drift, in seconds, between a caller-supplied feeding
 /// timestamp and the current ledger time. A small allowance (5 minutes)
 /// accommodates minor clock skew between a client and the ledger, while
@@ -3509,11 +3523,11 @@ impl KoraContract {
     pub fn get_premium_estimate(env: Env, pet_id: u64, tier: PremiumTier) -> u64 {
         let base = Self::get_pet_insurance(env, pet_id)
             .map(|policy| policy.premium)
-            .unwrap_or(1000);
+            .unwrap_or(ESTIMATE_FALLBACK_PREMIUM);
         match tier {
             PremiumTier::Basic => base,
-            PremiumTier::Standard => base.saturating_mul(2),
-            PremiumTier::Premium => base.saturating_mul(3),
+            PremiumTier::Standard => base.saturating_mul(ESTIMATE_STANDARD_MULTIPLIER),
+            PremiumTier::Premium => base.saturating_mul(ESTIMATE_PREMIUM_MULTIPLIER),
         }
     }
 
@@ -5869,19 +5883,19 @@ impl KoraContract {
 
         Self::increment_pet_storage(&env, pet_id);
 
-        let record_id: u64 = env
-            .storage()
-            .instance()
-            .get(&BehaviorKey::BehaviorRecordCount)
-            .unwrap_or(0u64)
-            .saturating_add(1);
+        let record_id: u64 = safe_increment(
+            env.storage()
+                .instance()
+                .get(&BehaviorKey::BehaviorRecordCount)
+                .unwrap_or(0u64),
+        );
 
-        let pet_index: u64 = env
-            .storage()
-            .instance()
-            .get(&BehaviorKey::PetBehaviorCount(pet_id))
-            .unwrap_or(0u64)
-            .saturating_add(1);
+        let pet_index: u64 = safe_increment(
+            env.storage()
+                .instance()
+                .get(&BehaviorKey::PetBehaviorCount(pet_id))
+                .unwrap_or(0u64),
+        );
 
         let now = env.ledger().timestamp();
         let record = BehaviorRecord {
@@ -14454,7 +14468,10 @@ impl KoraContract {
                     .instance()
                     .get::<ActivityKey, u64>(&idem_key)
                     .map(|submitted_at| now >= submitted_at.saturating_add(window))
-                    .unwrap_or(false);
+                    // A missing timestamp means the data entry was removed
+                    // while the index entry was not (dangling reference).
+                    // Treat it as expired so the index slot is reclaimed.
+                    .unwrap_or(true);
                 if expired {
                     env.storage().instance().remove(&idem_key);
                     purged = purged.saturating_add(1);
