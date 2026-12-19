@@ -567,11 +567,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  status:
-                    type: string
-                    example: ok
+                $ref: '#/components/schemas/HealthResponse'
 
 # ─── Components ───────────────────────────────────────────────────────────────
 
@@ -1096,3 +1092,16 @@ components:
           type: string
           enum: [pong]
           description: Server reply to a client ping
+
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+          description: >
+            Liveness indicator. The only value returned on a healthy response is
+            `ok`. Clients may treat any other value, or the absence of this
+            field, as an unhealthy signal.
+          example: ok

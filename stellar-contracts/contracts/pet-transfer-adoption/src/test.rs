@@ -1887,3 +1887,146 @@ fn create_pet_succeeds_for_positive_pet_id() {
     client.create_pet(&1u64, &owner);
     assert_eq!(client.get_current_owner(&1u64), owner);
 }
+
+// ============================================================================
+// Issue #615: approve_adoption and complete_adoption must respect expiry
+// ============================================================================
+
+#[test]
+fn approve_adoption_after_expiry_is_rejected() {
+    use super::ADOPTION_EXPIRY_SECONDS;
+
+    let (env, owner, adopter, pet_id) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    client.create_pet(&pet_id, &owner);
+    // No waiting period configured — expiry defaults to ADOPTION_EXPIRY_SECONDS.
+    client.sign_adoption(&pet_id, &adopter, &None);
+
+    // Advance past the expiry boundary.
+    env.ledger().with_mut(|l| {
+        l.timestamp += ADOPTION_EXPIRY_SECONDS + 1;
+    });
+
+    let result = client.try_approve_adoption(&pet_id, &adopter);
+    assert_eq!(
+        result,
+        Err(Ok(Error::from_contract_error(
+            ContractError::AdoptionExpired as u32,
+        )))
+    );
+    // Ownership must be unchanged.
+    assert_eq!(client.get_current_owner(&pet_id), owner);
+}
+
+#[test]
+fn approve_adoption_before_expiry_succeeds() {
+    use super::ADOPTION_EXPIRY_SECONDS;
+
+    let (env, owner, adopter, pet_id) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    client.create_pet(&pet_id, &owner);
+    client.sign_adoption(&pet_id, &adopter, &None);
+
+    // Advance to just before the boundary.
+    env.ledger().with_mut(|l| {
+        l.timestamp += ADOPTION_EXPIRY_SECONDS - 1;
+    });
+
+    // Should succeed.
+    client.approve_adoption(&pet_id, &adopter);
+    let record = client.get_adoption_record(&pet_id).unwrap();
+    assert!(record.adopter_approved);
+}
+
+#[test]
+fn complete_adoption_after_expiry_is_rejected() {
+    use super::ADOPTION_EXPIRY_SECONDS;
+
+    let (env, owner, adopter, pet_id) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    client.create_pet(&pet_id, &owner);
+    client.sign_adoption(&pet_id, &adopter, &None);
+    client.approve_adoption(&pet_id, &adopter);
+
+    // Advance past the expiry boundary.
+    env.ledger().with_mut(|l| {
+        l.timestamp += ADOPTION_EXPIRY_SECONDS + 1;
+    });
+
+    let result = client.try_complete_adoption(&pet_id);
+    assert_eq!(
+        result,
+        Err(Ok(Error::from_contract_error(
+            ContractError::AdoptionExpired as u32,
+        )))
+    );
+    assert_eq!(client.get_current_owner(&pet_id), owner);
+}
+
+// ============================================================================
+// Issue #616: waive_waiting_period must require prior adopter approval
+// ============================================================================
+
+#[test]
+fn waive_without_adopter_approval_is_rejected() {
+    let (env, owner, adopter, pet_id) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin.clone());
+    client.init_trusted_contract(&Address::generate(&env), &admins, &1);
+
+    client.create_pet(&pet_id, &owner);
+    client.sign_adoption(&pet_id, &adopter, &None);
+    // Adopter has NOT approved yet.
+
+    let result = client.try_waive_waiting_period(
+        &pet_id,
+        &admin,
+        &soroban_sdk::String::from_str(&env, "emergency"),
+    );
+    assert_eq!(
+        result,
+        Err(Ok(Error::from_contract_error(
+            ContractError::AdopterApprovalRequired as u32,
+        )))
+    );
+    // Ownership must be unchanged.
+    assert_eq!(client.get_current_owner(&pet_id), owner);
+}
+
+#[test]
+fn waive_after_adopter_approval_transfers_ownership() {
+    let (env, owner, adopter, pet_id) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin.clone());
+    client.init_trusted_contract(&Address::generate(&env), &admins, &1);
+
+    client.create_pet(&pet_id, &owner);
+    client.sign_adoption(&pet_id, &adopter, &None);
+    // Adopter approves first.
+    client.approve_adoption(&pet_id, &adopter);
+
+    client.waive_waiting_period(
+        &pet_id,
+        &admin,
+        &soroban_sdk::String::from_str(&env, "emergency waiver"),
+    );
+
+    assert_eq!(client.get_current_owner(&pet_id), adopter);
+    let record = client.get_adoption_record(&pet_id).unwrap();
+    assert_eq!(record.state, AdoptionState::Waived);
+    assert!(record.adopter_approved);
+}

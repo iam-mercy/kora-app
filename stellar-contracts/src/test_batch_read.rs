@@ -358,3 +358,239 @@ fn test_rejected_mutation_leaves_stored_state_unchanged() {
     let after = client.get_pet_full_profile_batch(&pet_id, &owner).unwrap();
     assert_eq!(after.active_consents.len(), 1);
 }
+
+// ============================================================================
+// Issue #614: batch profile must exclude soft-deleted medical records
+// ============================================================================
+
+#[test]
+fn test_batch_latest_record_skips_deleted() {
+    use soroban_sdk::Vec;
+
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register_contract(None, KoraContract);
+    let client = KoraContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    client.init_admin(&admin);
+
+    let owner = Address::generate(&env);
+    let vet = Address::generate(&env);
+    client.register_vet(
+        &vet,
+        &String::from_str(&env, "Dr. Del"),
+        &String::from_str(&env, "LIC-DEL"),
+        &String::from_str(&env, "General"),
+    );
+    client.verify_vet(&admin, &vet);
+
+    let pet_id = client.register_pet(
+        &owner,
+        &String::from_str(&env, "Fluffy"),
+        &String::from_str(&env, "2021-01-01"),
+        &Gender::Female,
+        &Species::Cat,
+        &String::from_str(&env, "Siamese"),
+        &String::from_str(&env, "White"),
+        &5,
+        &None,
+        &PrivacyLevel::Public,
+    );
+
+    // Create two records at distinct ledger timestamps.
+    let r1 = client.add_medical_record(
+        &pet_id,
+        &vet,
+        &String::from_str(&env, "Checkup A"),
+        &String::from_str(&env, "Treatment"),
+        &Vec::new(&env),
+        &String::from_str(&env, "notes"),
+    );
+
+    env.ledger().with_mut(|li| li.timestamp += 1000);
+    let r2 = client.add_medical_record(
+        &pet_id,
+        &vet,
+        &String::from_str(&env, "Checkup B"),
+        &String::from_str(&env, "Treatment"),
+        &Vec::new(&env),
+        &String::from_str(&env, "notes"),
+    );
+
+    // Delete the newer record.
+    client.delete_medical_record(&pet_id, &r2, &owner);
+
+    // Batch must now point to r1, not the deleted r2.
+    let batch = client.get_pet_full_profile_batch(&pet_id, &owner).unwrap();
+    assert!(batch.latest_medical_record.is_some());
+    assert_eq!(batch.latest_medical_record.unwrap().id, r1);
+}
+
+#[test]
+fn test_batch_no_latest_record_when_all_deleted() {
+    use soroban_sdk::Vec;
+
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register_contract(None, KoraContract);
+    let client = KoraContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    client.init_admin(&admin);
+
+    let owner = Address::generate(&env);
+    let vet = Address::generate(&env);
+    client.register_vet(
+        &vet,
+        &String::from_str(&env, "Dr. Del2"),
+        &String::from_str(&env, "LIC-DEL2"),
+        &String::from_str(&env, "General"),
+    );
+    client.verify_vet(&admin, &vet);
+
+    let pet_id = client.register_pet(
+        &owner,
+        &String::from_str(&env, "Buddy2"),
+        &String::from_str(&env, "2021-01-01"),
+        &Gender::Male,
+        &Species::Dog,
+        &String::from_str(&env, "Labrador"),
+        &String::from_str(&env, "Black"),
+        &20,
+        &None,
+        &PrivacyLevel::Public,
+    );
+
+    let r1 = client.add_medical_record(
+        &pet_id,
+        &vet,
+        &String::from_str(&env, "Checkup C"),
+        &String::from_str(&env, "Treatment"),
+        &Vec::new(&env),
+        &String::from_str(&env, "notes"),
+    );
+    env.ledger().with_mut(|li| li.timestamp += 1000);
+    let r2 = client.add_medical_record(
+        &pet_id,
+        &vet,
+        &String::from_str(&env, "Checkup D"),
+        &String::from_str(&env, "Treatment"),
+        &Vec::new(&env),
+        &String::from_str(&env, "notes"),
+    );
+
+    // Delete both records.
+    client.delete_medical_record(&pet_id, &r2, &owner);
+    client.delete_medical_record(&pet_id, &r1, &owner);
+
+    // Batch must return None for latest_medical_record.
+    let batch = client.get_pet_full_profile_batch(&pet_id, &owner).unwrap();
+    assert!(batch.latest_medical_record.is_none());
+}
+
+// ============================================================================
+// Issue #614: batch profile must exclude soft-deleted medical records
+// ============================================================================
+
+fn setup_with_vet() -> (Env, KoraContractClient<'static>, Address, Address, u64) {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register_contract(None, KoraContract);
+    let client = KoraContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    client.init_admin(&admin);
+
+    let owner = Address::generate(&env);
+    let vet = Address::generate(&env);
+    client.register_vet(
+        &vet,
+        &String::from_str(&env, "Dr. Test"),
+        &String::from_str(&env, "LIC-TEST"),
+        &String::from_str(&env, "General"),
+    );
+    client.verify_vet(&admin, &vet);
+
+    let pet_id = client.register_pet(
+        &owner,
+        &String::from_str(&env, "Fluffy"),
+        &String::from_str(&env, "2021-01-01"),
+        &Gender::Female,
+        &Species::Cat,
+        &String::from_str(&env, "Siamese"),
+        &String::from_str(&env, "White"),
+        &5,
+        &None,
+        &PrivacyLevel::Public,
+    );
+
+    (env, client, admin, owner, pet_id)
+}
+
+fn add_record_full<'a>(
+    client: &KoraContractClient<'a>,
+    env: &Env,
+    vet: &Address,
+    pet_id: u64,
+    diagnosis: &str,
+) -> u64 {
+    use soroban_sdk::Vec;
+    client.add_medical_record(
+        &pet_id,
+        vet,
+        &String::from_str(env, diagnosis),
+        &String::from_str(env, "Treatment"),
+        &Vec::new(env),
+        &String::from_str(env, "notes"),
+    )
+}
+
+#[test]
+fn test_batch_latest_record_skips_deleted() {
+    let (env, client, _admin, owner, pet_id) = setup_with_vet();
+    let vet = Address::generate(&env);
+    client.register_vet(
+        &vet,
+        &String::from_str(&env, "Dr. Del"),
+        &String::from_str(&env, "LIC-DEL"),
+        &String::from_str(&env, "General"),
+    );
+    client.verify_vet(&_admin, &vet);
+
+    // Create two records at distinct timestamps.
+    let r1 = add_record_full(&client, &env, &vet, pet_id, "Checkup A");
+
+    env.ledger().with_mut(|li| li.timestamp += 1000);
+    let r2 = add_record_full(&client, &env, &vet, pet_id, "Checkup B");
+
+    // Delete the newer record.
+    client.delete_medical_record(&pet_id, &r2, &owner);
+
+    // Batch must now point to r1, not the deleted r2.
+    let batch = client.get_pet_full_profile_batch(&pet_id, &owner).unwrap();
+    assert!(batch.latest_medical_record.is_some());
+    assert_eq!(batch.latest_medical_record.unwrap().id, r1);
+}
+
+#[test]
+fn test_batch_no_latest_record_when_all_deleted() {
+    let (env, client, _admin, owner, pet_id) = setup_with_vet();
+    let vet = Address::generate(&env);
+    client.register_vet(
+        &vet,
+        &String::from_str(&env, "Dr. Del2"),
+        &String::from_str(&env, "LIC-DEL2"),
+        &String::from_str(&env, "General"),
+    );
+    client.verify_vet(&_admin, &vet);
+
+    let r1 = add_record_full(&client, &env, &vet, pet_id, "Checkup C");
+    env.ledger().with_mut(|li| li.timestamp += 1000);
+    let r2 = add_record_full(&client, &env, &vet, pet_id, "Checkup D");
+
+    // Delete both records.
+    client.delete_medical_record(&pet_id, &r2, &owner);
+    client.delete_medical_record(&pet_id, &r1, &owner);
+
+    // Batch must return None for latest_medical_record.
+    let batch = client.get_pet_full_profile_batch(&pet_id, &owner).unwrap();
+    assert!(batch.latest_medical_record.is_none());
+}
