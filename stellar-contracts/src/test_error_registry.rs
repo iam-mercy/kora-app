@@ -221,6 +221,57 @@ fn test_remove_error_message() {
     assert_eq!(message, None);
 }
 
+#[test]
+fn test_remove_error_message_repeated_delete_emits_single_event() {
+    use soroban_sdk::{
+        testutils::Events as _, xdr::ContractEventBody, Symbol, TryFromVal, TryIntoVal, Val,
+    };
+
+    let (env, client, admin) = setup_env();
+    let lang = String::from_str(&env, "en");
+    let msg3 = String::from_str(&env, "Pet not found");
+    let msg4 = String::from_str(&env, "Already exists");
+
+    client.set_error_message(&admin, &3, &lang, &msg3);
+    client.set_error_message(&admin, &4, &lang, &msg4);
+    assert!(client.get_supported_languages().contains(&lang));
+
+    // First removal emits ErrorMessageRemoved and keeps language active for code 4.
+    let before_first = env.events().all().events().len();
+    client.remove_error_message(&admin, &3, &lang);
+    let after_first = env.events().all();
+    assert_eq!(after_first.events().len(), before_first + 1);
+
+    let event = after_first.events().last().unwrap();
+    let ContractEventBody::V0(body) = &event.body;
+    let topic0: Val = body.topics.get(0).unwrap().clone().try_into_val(&env).unwrap();
+    let topic1: Val = body.topics.get(1).unwrap().clone().try_into_val(&env).unwrap();
+    assert_eq!(
+        Symbol::try_from_val(&env, &topic0).unwrap(),
+        Symbol::new(&env, "ErrorMessageRemoved")
+    );
+    assert_eq!(u32::try_from_val(&env, &topic1).unwrap(), 3u32);
+    let data: String = body.data.clone().try_into_val(&env).unwrap();
+    assert_eq!(data, lang);
+
+    assert_eq!(client.get_error_message(&3, &lang), None);
+    assert_eq!(client.get_error_message(&4, &lang), Some(msg4.clone()));
+    assert!(client.get_supported_languages().contains(&lang));
+
+    // Repeated removal of the same absent key is a no-op: no event, language and code 4 intact.
+    let before_second = env.events().all().events().len();
+    client.remove_error_message(&admin, &3, &lang);
+    assert_eq!(env.events().all().events().len(), before_second);
+    assert_eq!(client.get_error_message(&4, &lang), Some(msg4));
+    assert!(client.get_supported_languages().contains(&lang));
+
+    // Removing the last message in that language emits one event and drops the language.
+    let before_last = env.events().all().events().len();
+    client.remove_error_message(&admin, &4, &lang);
+    assert_eq!(env.events().all().events().len(), before_last + 1);
+    assert!(!client.get_supported_languages().contains(&lang));
+}
+
 // --- AUTHORIZATION ---
 
 #[test]

@@ -257,3 +257,72 @@ fn test_delete_breed_metadata() {
     let age = client.get_pet_age_with_lifespan(&pet_id);
     assert_eq!(age.lifespan_pct, None);
 }
+
+#[test]
+fn test_delete_breed_metadata_emits_event_and_repeated_delete_is_noop() {
+    use soroban_sdk::{
+        testutils::Events as _, xdr::ContractEventBody, Symbol, TryFromVal, TryIntoVal, Val,
+    };
+
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(KoraContract, ());
+    let client = KoraContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    client.init_admin(&admin);
+
+    env.ledger().with_mut(|l| l.timestamp = 2_000_000_000);
+
+    let breed_id = String::from_str(&env, "Poodle");
+    client.add_breed_metadata(&admin, &breed_id, &String::from_str(&env, "Dog"), &15);
+
+    let owner = Address::generate(&env);
+    let pet_id = client.register_pet(
+        &owner,
+        &String::from_str(&env, "Fluffy"),
+        &String::from_str(&env, "1963280000"),
+        &Gender::Female,
+        &Species::Dog,
+        &breed_id,
+        &String::from_str(&env, "White"),
+        &22u32,
+        &None,
+        &PrivacyLevel::Public,
+    );
+
+    assert!(client.get_pet_age_with_lifespan(&pet_id).lifespan_pct.is_some());
+
+    let before_delete = env.events().all().events().len();
+    client.delete_breed_metadata(&admin, &breed_id);
+    let after_delete = env.events().all();
+    assert_eq!(after_delete.events().len(), before_delete + 1);
+
+    let event = after_delete.events().last().unwrap();
+    let ContractEventBody::V0(body) = &event.body;
+    let topic0: Val = body.topics.get(0).unwrap().clone().try_into_val(&env).unwrap();
+    let topic1: Val = body.topics.get(1).unwrap().clone().try_into_val(&env).unwrap();
+    assert_eq!(
+        Symbol::try_from_val(&env, &topic0).unwrap(),
+        Symbol::new(&env, "BreedMetadataDeleted")
+    );
+    assert_eq!(String::try_from_val(&env, &topic1).unwrap(), breed_id);
+
+    let payload: BreedMetadataDeletedEvent = body.data.clone().try_into_val(&env).unwrap();
+    assert_eq!(
+        payload,
+        BreedMetadataDeletedEvent {
+            version: EVENT_SCHEMA_VERSION,
+            breed_id: breed_id.clone(),
+            deleted_by: admin.clone(),
+            timestamp: 2_000_000_000,
+        }
+    );
+
+    assert_eq!(client.get_pet_age_with_lifespan(&pet_id).lifespan_pct, None);
+
+    // Repeated delete on already absent key must not emit another event.
+    let before_repeat = env.events().all().events().len();
+    client.delete_breed_metadata(&admin, &breed_id);
+    assert_eq!(env.events().all().events().len(), before_repeat);
+}
