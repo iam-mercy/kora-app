@@ -653,8 +653,9 @@ pub struct GroomerProfile {
     /// Set by admin via `verify_groomer`. Registration alone does not grant
     /// this — new profiles start unverified. (Issue #65)
     pub verified: bool,
-    pub aggregate_rating: u32, // Average rating multiplied by 100 for precision
+    pub aggregate_rating: u32, // Average rating multiplied by 100 for precision (derived: total_score / review_count)
     pub review_count: u64,
+    pub total_score: u64, // Running sum of raw scores × 100; used to recompute aggregate_rating without precision loss (#603)
 }
 
 #[contracttype]
@@ -7176,6 +7177,23 @@ impl KoraContract {
         pet.active = true;
         let timestamp = env.ledger().timestamp();
         pet.updated_at = timestamp;
+
+        // #602: mirror the counter update and statistics point that activate_pet
+        // records; archiving already decrements both projections.
+        let active_count: u64 = env
+            .storage()
+            .instance()
+            .get(&StatsKey::ActivePetsCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&StatsKey::ActivePetsCount, &safe_increment(active_count));
+        Self::record_stat_point(
+            &env,
+            String::from_str(&env, "ActivePetsCount"),
+            safe_increment(active_count),
+        );
+
         Self::store_pet(&env, pet_id, &pet);
 
         // Issue #263: Emit structured event
@@ -13347,6 +13365,7 @@ impl KoraContract {
             verified: false,
             aggregate_rating: 0,
             review_count: 0,
+            total_score: 0,
         };
 
         env.storage()
@@ -13436,11 +13455,14 @@ impl KoraContract {
                 .instance()
                 .get::<GroomingKey, GroomerProfile>(&GroomingKey::Groomer(groomer_address.clone()))
             {
-                let old_rating = profile.aggregate_rating as u64;
                 let count = profile.review_count;
-                let new_avg = ((old_rating * count) + (score as u64 * 100)) / (count + 1);
+                // #603: accumulate the exact sum instead of back-multiplying a
+                // truncated average, so precision is never lost across updates.
+                let new_total = profile.total_score.saturating_add(score as u64 * 100);
+                let new_avg = new_total / (count + 1);
                 profile.aggregate_rating = new_avg as u32;
                 profile.review_count = count + 1;
+                profile.total_score = new_total;
                 env.storage()
                     .instance()
                     .set(&GroomingKey::Groomer(groomer_address.clone()), &profile);
