@@ -681,3 +681,41 @@ fn test_update_insurance_status_unknown_policy_id_returns_false() {
     let policy = client.get_pet_insurance(&pet_id).unwrap();
     assert_eq!(policy.active, true);
 }
+
+/// Issue #612 – when no policy exists the fallback premium used by
+/// `get_premium_estimate` must equal `ESTIMATE_FALLBACK_PREMIUM` (1000).
+/// Basic tier must return exactly the fallback; Standard and Premium must
+/// return the declared multiples.
+#[test]
+fn test_premium_estimate_fallback_values() {
+    use crate::ESTIMATE_FALLBACK_PREMIUM;
+
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register_contract(None, KoraContract);
+    let client = KoraContractClient::new(&env, &contract_id);
+    let owner = Address::generate(&env);
+
+    let pet_id = client.register_pet(
+        &owner,
+        &String::from_str(&env, "Ghost"),
+        &String::from_str(&env, "2022-01-01"),
+        &Gender::Male,
+        &Species::Dog,
+        &String::from_str(&env, "White"),
+        &String::from_str(&env, "Husky"),
+        &20,
+        &None,
+        &PrivacyLevel::Public,
+    );
+
+    // No policy registered — estimates must use the named fallback constant.
+    let basic = client.get_premium_estimate(&pet_id, &PremiumTier::Basic);
+    let standard = client.get_premium_estimate(&pet_id, &PremiumTier::Standard);
+    let premium = client.get_premium_estimate(&pet_id, &PremiumTier::Premium);
+
+    assert_eq!(basic, ESTIMATE_FALLBACK_PREMIUM);
+    assert_eq!(standard, ESTIMATE_FALLBACK_PREMIUM * 2);
+    assert_eq!(premium, ESTIMATE_FALLBACK_PREMIUM * 3);
+}

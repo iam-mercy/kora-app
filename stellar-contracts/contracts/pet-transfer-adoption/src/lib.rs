@@ -327,40 +327,45 @@ fn get_history(env: &Env, pet_id: u64) -> Vec<OwnershipRecord> {
     history
 }
 
-fn save_history(env: &Env, pet_id: u64, history: &Vec<OwnershipRecord>) {
+/// Overwrite the last existing [`OwnershipRecord`] entry for `pet_id` without
+/// touching any other record. The caller is responsible for passing `seq`,
+/// the 1-based sequence number of the entry to update.
+fn update_last_ownership_entry(env: &Env, pet_id: u64, seq: u64, record: &OwnershipRecord) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::OwnershipEntry((pet_id, seq)), record);
+}
+
+/// Append a single new [`OwnershipRecord`] for `pet_id` and advance the stored
+/// count by one. No existing records are read or rewritten.
+///
+/// When the history has already reached [`MAX_OWNERSHIP_HISTORY_LEN`] the
+/// oldest entry is evicted (its storage slot is removed) and the new entry
+/// takes the slot at the new high-water count. `OwnershipCount` is not
+/// decremented in that case — it always reflects the highest sequence number
+/// written, so callers can iterate `1..=count` to read the full sliding window.
+fn append_new_ownership_entry(env: &Env, pet_id: u64, record: &OwnershipRecord) {
     let count: u64 = env
         .storage()
         .persistent()
         .get(&DataKey::OwnershipCount(pet_id))
         .unwrap_or(0);
-    for seq in 1..=count {
+    let new_seq = count + 1;
+
+    // If the window is already full, drop the oldest entry.
+    if new_seq > MAX_OWNERSHIP_HISTORY_LEN as u64 {
+        let oldest_seq = new_seq - MAX_OWNERSHIP_HISTORY_LEN as u64;
         env.storage()
             .persistent()
-            .remove(&DataKey::OwnershipEntry((pet_id, seq)));
+            .remove(&DataKey::OwnershipEntry((pet_id, oldest_seq)));
     }
 
-    let len = history.len();
-    let (trim_count, trimmed) = if len > MAX_OWNERSHIP_HISTORY_LEN {
-        let t = len - MAX_OWNERSHIP_HISTORY_LEN;
-        for i in 0..t {
-            env.storage()
-                .persistent()
-                .remove(&DataKey::OwnershipEntry((pet_id, (i as u64) + 1)));
-        }
-        (t as u64, t)
-    } else {
-        (0, 0)
-    };
-
-    let new_count = len as u64 - trim_count;
     env.storage()
         .persistent()
-        .set(&DataKey::OwnershipCount(pet_id), &new_count);
-    for (i, record) in history.iter().skip(trimmed as usize).enumerate() {
-        env.storage()
-            .persistent()
-            .set(&DataKey::OwnershipEntry((pet_id, (i as u64) + 1)), &record);
-    }
+        .set(&DataKey::OwnershipEntry((pet_id, new_seq)), record);
+    env.storage()
+        .persistent()
+        .set(&DataKey::OwnershipCount(pet_id), &new_seq);
 }
 
 fn append_custody_entry(
@@ -1007,21 +1012,31 @@ impl PetOwnershipContract {
             panic_with_error!(&env, ContractError::Unauthorized);
         }
 
-        let mut history = get_history(&env, pet_id);
-        if history.len() == 0 {
+        let count: u64 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::OwnershipCount(pet_id))
+            .unwrap_or(0);
+        if count == 0 {
             panic_with_error!(&env, ContractError::EmptyOwnershipHistory);
         }
-        let last = history.len() - 1;
-        let mut prev = history
-            .get(last)
+        let last_seq = count;
+        let mut prev: OwnershipRecord = env
+            .storage()
+            .persistent()
+            .get(&DataKey::OwnershipEntry((pet_id, last_seq)))
             .unwrap_or_else(|| panic_with_error!(&env, ContractError::MissingOwnershipRecord));
         prev.relinquished_at = Some(now);
-        history.set(last, prev);
-        history.push_back(OwnershipRecord {
-            owner: pending.to.clone(),
-            acquired_at: now,
-            relinquished_at: None,
-        });
+        update_last_ownership_entry(&env, pet_id, last_seq, &prev);
+        append_new_ownership_entry(
+            &env,
+            pet_id,
+            &OwnershipRecord {
+                owner: pending.to.clone(),
+                acquired_at: now,
+                relinquished_at: None,
+            },
+        );
 
         remove_pet_from_owner(&env, &pending.from, pet_id);
         add_pet_to_owner(&env, &pending.to, pet_id);
@@ -1034,7 +1049,6 @@ impl PetOwnershipContract {
         record.owner_approved = true;
 
         save_pet(&env, &pet);
-        save_history(&env, pet_id, &history);
         env.storage()
             .persistent()
             .remove(&DataKey::PendingAdoption(pet_id));
@@ -1090,21 +1104,31 @@ impl PetOwnershipContract {
             panic_with_error!(&env, ContractError::Unauthorized);
         }
 
-        let mut history = get_history(&env, pet_id);
-        if history.len() == 0 {
+        let count: u64 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::OwnershipCount(pet_id))
+            .unwrap_or(0);
+        if count == 0 {
             panic_with_error!(&env, ContractError::EmptyOwnershipHistory);
         }
-        let last = history.len() - 1;
-        let mut prev = history
-            .get(last)
+        let last_seq = count;
+        let mut prev: OwnershipRecord = env
+            .storage()
+            .persistent()
+            .get(&DataKey::OwnershipEntry((pet_id, last_seq)))
             .unwrap_or_else(|| panic_with_error!(&env, ContractError::MissingOwnershipRecord));
         prev.relinquished_at = Some(now);
-        history.set(last, prev);
-        history.push_back(OwnershipRecord {
-            owner: pending.to.clone(),
-            acquired_at: now,
-            relinquished_at: None,
-        });
+        update_last_ownership_entry(&env, pet_id, last_seq, &prev);
+        append_new_ownership_entry(
+            &env,
+            pet_id,
+            &OwnershipRecord {
+                owner: pending.to.clone(),
+                acquired_at: now,
+                relinquished_at: None,
+            },
+        );
 
         remove_pet_from_owner(&env, &pending.from, pet_id);
         add_pet_to_owner(&env, &pending.to, pet_id);
@@ -1120,7 +1144,6 @@ impl PetOwnershipContract {
         record.waived_by = Some(admin.clone());
 
         save_pet(&env, &pet);
-        save_history(&env, pet_id, &history);
         env.storage()
             .persistent()
             .remove(&DataKey::PendingAdoption(pet_id));
@@ -1172,15 +1195,16 @@ impl PetOwnershipContract {
             current_owner: owner.clone(),
         };
 
-        let mut history = Vec::new(&env);
-        history.push_back(OwnershipRecord {
-            owner: owner.clone(),
-            acquired_at: env.ledger().timestamp(),
-            relinquished_at: None,
-        });
-
         save_pet(&env, &pet);
-        save_history(&env, pet_id, &history);
+        append_new_ownership_entry(
+            &env,
+            pet_id,
+            &OwnershipRecord {
+                owner: owner.clone(),
+                acquired_at: env.ledger().timestamp(),
+                relinquished_at: None,
+            },
+        );
         add_pet_to_owner(&env, &owner, pet_id);
     }
 
@@ -1262,28 +1286,37 @@ impl PetOwnershipContract {
         }
 
         // Update ownership history
-        let mut history = get_history(&env, pet_id);
-        if history.len() == 0 {
+        let count: u64 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::OwnershipCount(pet_id))
+            .unwrap_or(0);
+        if count == 0 {
             panic_with_error!(&env, ContractError::EmptyOwnershipHistory);
         }
-        let last = history.len() - 1;
-        let mut prev = history
-            .get(last)
+        let last_seq = count;
+        let mut prev: OwnershipRecord = env
+            .storage()
+            .persistent()
+            .get(&DataKey::OwnershipEntry((pet_id, last_seq)))
             .unwrap_or_else(|| panic_with_error!(&env, ContractError::MissingOwnershipRecord));
         prev.relinquished_at = Some(now);
-        history.set(last, prev);
-        history.push_back(OwnershipRecord {
-            owner: escrowed.to.clone(),
-            acquired_at: now,
-            relinquished_at: None,
-        });
+        update_last_ownership_entry(&env, pet_id, last_seq, &prev);
+        append_new_ownership_entry(
+            &env,
+            pet_id,
+            &OwnershipRecord {
+                owner: escrowed.to.clone(),
+                acquired_at: now,
+                relinquished_at: None,
+            },
+        );
 
         remove_pet_from_owner(&env, &escrowed.from, pet_id);
         add_pet_to_owner(&env, &escrowed.to, pet_id);
         pet.current_owner = escrowed.to.clone();
 
         save_pet(&env, &pet);
-        save_history(&env, pet_id, &history);
         env.storage()
             .persistent()
             .remove(&DataKey::EscrowedTransfer(pet_id));
@@ -1625,21 +1658,33 @@ impl PetOwnershipContract {
         for pet in pets.iter() {
             let pet_id = pet.pet_id;
             let old_owner = pet.current_owner.clone();
-            let mut history = get_history(&env, pet_id);
-            if history.len() == 0 {
+            let count: u64 = env
+                .storage()
+                .persistent()
+                .get(&DataKey::OwnershipCount(pet_id))
+                .unwrap_or(0);
+            if count == 0 {
                 panic_with_error!(&env, ContractError::EmptyOwnershipHistory);
             }
-            let last = history.len() - 1;
-            let mut prev = history
-                .get(last)
-                .unwrap_or_else(|| panic_with_error!(&env, ContractError::MissingOwnershipRecord));
+            let last_seq = count;
+            let mut prev: OwnershipRecord = env
+                .storage()
+                .persistent()
+                .get(&DataKey::OwnershipEntry((pet_id, last_seq)))
+                .unwrap_or_else(
+                    || panic_with_error!(&env, ContractError::MissingOwnershipRecord),
+                );
             prev.relinquished_at = Some(now);
-            history.set(last, prev);
-            history.push_back(OwnershipRecord {
-                owner: to.clone(),
-                acquired_at: now,
-                relinquished_at: None,
-            });
+            update_last_ownership_entry(&env, pet_id, last_seq, &prev);
+            append_new_ownership_entry(
+                &env,
+                pet_id,
+                &OwnershipRecord {
+                    owner: to.clone(),
+                    acquired_at: now,
+                    relinquished_at: None,
+                },
+            );
 
             remove_pet_from_owner(&env, &old_owner, pet_id);
             add_pet_to_owner(&env, &to, pet_id);
@@ -1647,7 +1692,6 @@ impl PetOwnershipContract {
             pet.current_owner = to.clone();
 
             save_pet(&env, &pet);
-            save_history(&env, pet_id, &history);
             append_custody_entry(
                 &env,
                 pet_id,
