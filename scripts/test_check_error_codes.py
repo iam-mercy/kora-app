@@ -108,6 +108,32 @@ class CheckTest(unittest.TestCase):
         self.assertNotIn("(9", body)
         self.assertIn('let s = "}";', body)
 
+    def test_qualified_and_ambiguous_suffix_anchors(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "a").mkdir()
+            (d / "b").mkdir()
+            src_a = d / "a" / "lib.rs"
+            src_b = d / "b" / "lib.rs"
+            src_a.write_text(RS % "    A = 1,\n")
+            src_b.write_text(RS % "    B = 2,\n")
+            doc = d / "doc.md"
+
+            # Qualified anchors disambiguate files with the same basename.
+            doc.write_text(
+                "<!-- check-error-codes: enum=E file=a/lib.rs -->\n\n| 1 | `A` |\n\n"
+                "<!-- check-error-codes: enum=E file=b/lib.rs -->\n\n| 2 | `B` |\n"
+            )
+            self.assertEqual(c.check(doc, [src_a, src_b]), [])
+
+            # An unqualified basename suffix matching multiple sources is rejected.
+            doc.write_text("<!-- check-error-codes: enum=E file=lib.rs -->\n\n| 1 | `A` |\n")
+            problems = c.check(doc, [src_a, src_b])
+            self.assertTrue(
+                any("ambiguous enum anchor E (lib.rs)" in p for p in problems),
+                problems,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
