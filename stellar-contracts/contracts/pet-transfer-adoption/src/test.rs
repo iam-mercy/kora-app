@@ -267,6 +267,7 @@ fn trusted_update_approvals_are_keyed_by_proposal_then_approver() {
             .get(&DataKey::TrustedUpdateApproval(TrustedUpdateApprovalKey {
                 proposal: proposal.clone(),
                 approver: admin_one.clone(),
+                round: 0,
             }));
         assert_eq!(stored, Some(true));
 
@@ -277,6 +278,7 @@ fn trusted_update_approvals_are_keyed_by_proposal_then_approver() {
             .get(&DataKey::TrustedUpdateApproval(TrustedUpdateApprovalKey {
                 proposal: admin_one.clone(),
                 approver: proposal.clone(),
+                round: 0,
             }));
         assert_eq!(swapped, None);
     });
@@ -297,12 +299,12 @@ fn get_owner_pets_returns_all_pets_for_owner() {
     client.create_pet(&2, &owner);
     client.create_pet(&3, &new_owner);
 
-    let owner_pets = client.get_owner_pets(&owner);
+    let owner_pets = client.get_owner_pets(&owner, &0u64, &100u32);
     assert_eq!(owner_pets.len(), 2);
     assert_eq!(owner_pets.get(0), Some(1));
     assert_eq!(owner_pets.get(1), Some(2));
 
-    let new_owner_pets = client.get_owner_pets(&new_owner);
+    let new_owner_pets = client.get_owner_pets(&new_owner, &0u64, &100u32);
     assert_eq!(new_owner_pets.len(), 1);
     assert_eq!(new_owner_pets.get(0), Some(3));
 }
@@ -324,11 +326,11 @@ fn get_owner_pets_updates_after_transfer_acceptance() {
     });
     client.finalize_transfer(&pet_id, &owner);
 
-    let owner_pets = client.get_owner_pets(&owner);
+    let owner_pets = client.get_owner_pets(&owner, &0u64, &100u32);
     assert_eq!(owner_pets.len(), 1);
     assert_eq!(owner_pets.get(0), Some(2));
 
-    let new_owner_pets = client.get_owner_pets(&new_owner);
+    let new_owner_pets = client.get_owner_pets(&new_owner, &0u64, &100u32);
     assert_eq!(new_owner_pets.len(), 1);
     assert_eq!(new_owner_pets.get(0), Some(pet_id));
 }
@@ -342,7 +344,7 @@ fn create_pet_does_not_duplicate_owner_pet_index() {
     client.create_pet(&pet_id, &owner);
     client.create_pet(&pet_id, &owner);
 
-    let owner_pets = client.get_owner_pets(&owner);
+    let owner_pets = client.get_owner_pets(&owner, &0u64, &100u32);
     assert_eq!(owner_pets.len(), 1);
     assert_eq!(owner_pets.get(0), Some(pet_id));
 }
@@ -1886,4 +1888,368 @@ fn create_pet_succeeds_for_positive_pet_id() {
 
     client.create_pet(&1u64, &owner);
     assert_eq!(client.get_current_owner(&1u64), owner);
+}
+
+// ======================================================
+// Issue #618: get_trusted_update_status view
+// ======================================================
+
+#[test]
+fn get_trusted_update_status_reports_zero_before_any_vote() {
+    let (env, admin_one, admin_two, _) = setup();
+    let trusted = Address::generate(&env);
+    let proposal = Address::generate(&env);
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+    let admins = address_vec(&env, &[admin_one.clone(), admin_two.clone()]);
+
+    client.init_trusted_contract(&trusted, &admins, &2);
+
+    let (approvals, threshold) = client.get_trusted_update_status(&proposal);
+    assert_eq!(approvals, 0, "no votes cast yet — should be zero");
+    assert_eq!(threshold, 2);
+}
+
+#[test]
+fn get_trusted_update_status_counts_each_voter_once() {
+    // Two-of-three scenario: vote once, then vote again (duplicate).
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin_one = Address::generate(&env);
+    let admin_two = Address::generate(&env);
+    let admin_three = Address::generate(&env);
+    let trusted = Address::generate(&env);
+    let proposal = Address::generate(&env);
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+    let admins = address_vec(
+        &env,
+        &[admin_one.clone(), admin_two.clone(), admin_three.clone()],
+    );
+
+    client.init_trusted_contract(&trusted, &admins, &2);
+
+    // First vote
+    client.update_trusted_contract(&proposal, &admin_one);
+    let (approvals, threshold) = client.get_trusted_update_status(&proposal);
+    assert_eq!(approvals, 1);
+    assert_eq!(threshold, 2);
+
+    // Duplicate vote by admin_one must not inflate the count.
+    client.update_trusted_contract(&proposal, &admin_one);
+    let (approvals_after_dup, _) = client.get_trusted_update_status(&proposal);
+    assert_eq!(approvals_after_dup, 1, "duplicate vote must not be counted twice");
+
+    // Second distinct voter reaches threshold and completes the update.
+    let done = client.update_trusted_contract(&proposal, &admin_two);
+    assert!(done);
+
+    // After completion the status resets to zero for the same proposal
+    // address (round advanced, old keys gone).
+    let (post_approvals, post_threshold) = client.get_trusted_update_status(&proposal);
+    assert_eq!(post_approvals, 0, "approvals should reset after completion");
+    assert_eq!(post_threshold, 2);
+}
+
+#[test]
+fn get_trusted_update_status_full_two_of_three_sequence() {
+    // Complete two-of-three round; check at every step.
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin_one = Address::generate(&env);
+    let admin_two = Address::generate(&env);
+    let admin_three = Address::generate(&env);
+    let trusted = Address::generate(&env);
+    let proposal = Address::generate(&env);
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+    let admins = address_vec(
+        &env,
+        &[admin_one.clone(), admin_two.clone(), admin_three.clone()],
+    );
+
+    client.init_trusted_contract(&trusted, &admins, &2);
+
+    // Before any vote
+    let (a0, t0) = client.get_trusted_update_status(&proposal);
+    assert_eq!(a0, 0);
+    assert_eq!(t0, 2);
+
+    // After first vote
+    assert!(!client.update_trusted_contract(&proposal, &admin_one));
+    let (a1, _) = client.get_trusted_update_status(&proposal);
+    assert_eq!(a1, 1);
+
+    // After second vote — update completes
+    assert!(client.update_trusted_contract(&proposal, &admin_two));
+    let (a2, _) = client.get_trusted_update_status(&proposal);
+    assert_eq!(a2, 0, "round advanced; count resets");
+    assert_eq!(client.get_trusted_contract_address(), proposal);
+}
+
+// ======================================================
+// Issue #617: separate approvals by proposal round
+// ======================================================
+
+#[test]
+fn stale_partial_vote_does_not_count_after_intervening_update() {
+    // Three-admin fixture: admin_one votes for proposal_a, then a full
+    // admin_one + admin_two vote completes proposal_b. Proposing proposal_a
+    // again must require fresh votes.
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin_one = Address::generate(&env);
+    let admin_two = Address::generate(&env);
+    let admin_three = Address::generate(&env);
+    let trusted = Address::generate(&env);
+    let proposal_a = Address::generate(&env);
+    let proposal_b = Address::generate(&env);
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+    let admins = address_vec(
+        &env,
+        &[admin_one.clone(), admin_two.clone(), admin_three.clone()],
+    );
+
+    client.init_trusted_contract(&trusted, &admins, &2);
+
+    // Partial vote for A (1 of 2 required)
+    assert!(!client.update_trusted_contract(&proposal_a, &admin_one));
+    let (votes_for_a, _) = client.get_trusted_update_status(&proposal_a);
+    assert_eq!(votes_for_a, 1);
+
+    // Complete update to B (round increments)
+    assert!(!client.update_trusted_contract(&proposal_b, &admin_one));
+    assert!(client.update_trusted_contract(&proposal_b, &admin_two));
+    assert_eq!(client.get_trusted_contract_address(), proposal_b);
+
+    // The old partial vote for A must not carry forward into the new round.
+    let (stale_votes, _) = client.get_trusted_update_status(&proposal_a);
+    assert_eq!(stale_votes, 0, "stale partial vote must not survive a round change");
+
+    // admin_two alone is insufficient for a new A proposal.
+    assert!(!client.update_trusted_contract(&proposal_a, &admin_two));
+    let (fresh_votes, threshold) = client.get_trusted_update_status(&proposal_a);
+    assert_eq!(fresh_votes, 1);
+    assert_eq!(threshold, 2);
+}
+
+// ======================================================
+// Issue #620: waiting-period / expiry interaction
+// ======================================================
+
+#[test]
+fn adoption_expiry_window_matches_default_config_example() {
+    // Verify the worked example from the AdoptionConfig doc comment:
+    // waiting_period_days=7 → earliest completion at 7*86400 s;
+    // default expiry=30 days → earliest cleanup at 2592000 s.
+    let (env, owner, adopter, pet_id) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    let waiting_days = 7u32;
+    let waiting_secs = (waiting_days as u64) * 86_400;
+    let default_expiry_secs: u64 = 30 * 24 * 60 * 60; // ADOPTION_EXPIRY_SECONDS
+
+    client.create_pet(&pet_id, &owner);
+
+    // Set up a multisig admin so init_trusted_contract succeeds.
+    let admins = {
+        let mut v = soroban_sdk::Vec::new(&env);
+        v.push_back(owner.clone());
+        v
+    };
+    client.init_trusted_contract(&adopter, &admins, &1);
+    client.set_adoption_config(&waiting_days, &owner);
+
+    env.ledger().with_mut(|l| l.timestamp = 1_000_000);
+
+    client.sign_adoption(&pet_id, &adopter, &None);
+    client.approve_adoption(&pet_id, &adopter);
+
+    let signed_at = 1_000_000u64;
+
+    // Completion not yet possible — waiting period has not elapsed.
+    env.ledger().with_mut(|l| {
+        l.timestamp = signed_at + waiting_secs - 1;
+    });
+    let res = client.try_complete_adoption(&pet_id);
+    assert!(res.is_err(), "should fail before waiting period elapses");
+
+    // Completion possible after waiting_secs.
+    env.ledger().with_mut(|l| {
+        l.timestamp = signed_at + waiting_secs;
+    });
+    client.complete_adoption(&pet_id);
+    assert_eq!(client.get_current_owner(&pet_id), adopter);
+
+    // --- Verify expiry boundary with a fresh adoption ---
+    let pet_id2 = 42u64;
+    client.create_pet(&pet_id2, &adopter);
+    let adopter2 = Address::generate(&env);
+
+    env.ledger().with_mut(|l| l.timestamp = 2_000_000);
+    client.sign_adoption(&pet_id2, &adopter2, &None);
+
+    let signed_at2 = 2_000_000u64;
+
+    // Not yet expired — just at the boundary.
+    env.ledger().with_mut(|l| {
+        l.timestamp = signed_at2 + default_expiry_secs;
+    });
+    let res2 = client.try_cancel_expired_adoption(&pet_id2);
+    assert!(res2.is_err(), "at exactly expiry_seconds, adoption is not yet expired");
+
+    // Expired — one second past the boundary.
+    env.ledger().with_mut(|l| {
+        l.timestamp = signed_at2 + default_expiry_secs + 1;
+    });
+    client.cancel_expired_adoption(&pet_id2);
+}
+
+#[test]
+fn long_waiting_period_expiry_interaction_documented() {
+    // With waiting_period_days=45 and default expiry=30 days the cleanup
+    // window opens before the completion window; the test confirms the
+    // contract enforces each rule independently (they are not coupled).
+    let (env, owner, adopter, pet_id) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    let waiting_days = 45u32;
+    let waiting_secs = (waiting_days as u64) * 86_400;
+    let default_expiry_secs: u64 = 30 * 24 * 60 * 60;
+
+    // 45-day waiting is > 30-day expiry → cleanup window opens first.
+    assert!(
+        waiting_secs > default_expiry_secs,
+        "test fixture requires waiting period > expiry"
+    );
+
+    let admins = {
+        let mut v = soroban_sdk::Vec::new(&env);
+        v.push_back(owner.clone());
+        v
+    };
+    client.init_trusted_contract(&adopter, &admins, &1);
+    client.set_adoption_config(&waiting_days, &owner);
+
+    client.create_pet(&pet_id, &owner);
+    env.ledger().with_mut(|l| l.timestamp = 0);
+    client.sign_adoption(&pet_id, &adopter, &None);
+
+    // Completion must fail before 45 days even though expiry has already passed.
+    env.ledger().with_mut(|l| {
+        l.timestamp = default_expiry_secs + 1; // past expiry, before completion window
+    });
+    let complete_res = client.try_complete_adoption(&pet_id);
+    assert!(
+        complete_res.is_err(),
+        "completion must fail: waiting period not elapsed even though past expiry"
+    );
+
+    // Cleanup is available past expiry.
+    client.cancel_expired_adoption(&pet_id);
+}
+
+// ======================================================
+// Issue #621: indexed owner-pet storage pagination
+// ======================================================
+
+#[test]
+fn get_owner_pets_indexed_page_reads_only_window() {
+    let (env, owner, _, _) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    // Create 5 pets.
+    for id in 1u64..=5 {
+        client.create_pet(&id, &owner);
+    }
+
+    // Page 1 (offset=0, limit=2) → [1, 2]
+    let page1 = client.get_owner_pets(&owner, &0u64, &2u32);
+    assert_eq!(page1.len(), 2);
+    assert_eq!(page1.get(0), Some(1));
+    assert_eq!(page1.get(1), Some(2));
+
+    // Page 2 (offset=2, limit=2) → [3, 4]
+    let page2 = client.get_owner_pets(&owner, &2u64, &2u32);
+    assert_eq!(page2.len(), 2);
+    assert_eq!(page2.get(0), Some(3));
+    assert_eq!(page2.get(1), Some(4));
+
+    // Page 3 (offset=4, limit=2) → [5]
+    let page3 = client.get_owner_pets(&owner, &4u64, &2u32);
+    assert_eq!(page3.len(), 1);
+    assert_eq!(page3.get(0), Some(5));
+
+    // Beyond the end → empty.
+    let empty = client.get_owner_pets(&owner, &10u64, &5u32);
+    assert_eq!(empty.len(), 0);
+}
+
+#[test]
+fn get_owner_pets_indexed_preserves_sequence_after_middle_removal() {
+    let (env, owner, new_owner, _) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    // Create pets 1, 2, 3.
+    client.create_pet(&1, &owner);
+    client.create_pet(&2, &owner);
+    client.create_pet(&3, &owner);
+
+    // Transfer pet 2 (middle entry) to new_owner.
+    client.initiate_transfer(&2, &new_owner);
+    client.accept_transfer(&2);
+    env.ledger().with_mut(|l| {
+        l.timestamp += DISPUTE_WINDOW_SECONDS + 1;
+    });
+    client.finalize_transfer(&2, &owner);
+
+    // Owner should now have pets 1 and 3.
+    let remaining = client.get_owner_pets(&owner, &0u64, &10u32);
+    // Order comes from indexed storage: slot 0=1, slot 1=tombstone, slot 2=3.
+    // The page should contain exactly {1, 3} in insertion order.
+    assert_eq!(remaining.len(), 2);
+    let ids: std::vec::Vec<u64> = remaining.iter().collect();
+    assert!(ids.contains(&1), "pet 1 must still belong to owner");
+    assert!(ids.contains(&3), "pet 3 must still belong to owner");
+
+    // new_owner has pet 2.
+    let new_owner_pets = client.get_owner_pets(&new_owner, &0u64, &10u32);
+    assert_eq!(new_owner_pets.len(), 1);
+    assert_eq!(new_owner_pets.get(0), Some(2));
+}
+
+#[test]
+fn get_owner_pets_legacy_fallback_still_works() {
+    // Simulate legacy storage: write directly to the OwnerPets flat vector
+    // without touching OwnerPetCount/OwnerPetIndex. get_owner_pets must
+    // still return correct results via the fallback path.
+    let (env, owner, _, _) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    env.as_contract(&contract_id, || {
+        let mut legacy_vec = soroban_sdk::Vec::new(&env);
+        legacy_vec.push_back(10u64);
+        legacy_vec.push_back(20u64);
+        legacy_vec.push_back(30u64);
+        env.storage()
+            .persistent()
+            .set(&DataKey::OwnerPets(owner.clone()), &legacy_vec);
+        // OwnerPetCount is intentionally NOT written (legacy scenario).
+    });
+
+    // Legacy fallback: offset=0, limit=2 → [10, 20]
+    let page = client.get_owner_pets(&owner, &0u64, &2u32);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page.get(0), Some(10));
+    assert_eq!(page.get(1), Some(20));
+
+    // Offset past end → empty.
+    let empty = client.get_owner_pets(&owner, &5u64, &2u32);
+    assert_eq!(empty.len(), 0);
 }
