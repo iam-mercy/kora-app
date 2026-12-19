@@ -214,11 +214,91 @@ fn test_remove_error_message() {
     assert!(message.is_some());
 
     // Remove it
-    client.remove_error_message(&admin, &3, &String::from_str(&env, "en"));
+    let removed = client.remove_error_message(&admin, &3, &String::from_str(&env, "en"));
+    assert!(removed, "removing an existing message must report true");
 
     // Verify it's gone
     let message = client.get_error_message(&3, &String::from_str(&env, "en"));
     assert_eq!(message, None);
+}
+
+/// Issue #605: a repeated removal of the same (code, language) pair is a
+/// no-op — it returns `false`, publishes no `ErrorMessageRemoved` event, and
+/// leaves language membership accounting and unrelated messages untouched.
+#[test]
+fn test_remove_error_message_repeated_request_is_noop() {
+    let (env, client, admin) = setup_env();
+
+    let en = String::from_str(&env, "en");
+    let es = String::from_str(&env, "es");
+
+    // Register the same code in two languages, plus an unrelated message.
+    client.set_error_message(&admin, &3, &en, &String::from_str(&env, "Pet not found"));
+    client.set_error_message(&admin, &3, &es, &String::from_str(&env, "Mascota no encontrada"));
+    client.set_error_message(&admin, &4, &en, &String::from_str(&env, "Unauthorized"));
+
+    // First removal: a real deletion.
+    let events_before = env.events().all().events().len();
+    let removed_once = client.remove_error_message(&admin, &3, &en);
+    assert!(removed_once);
+    // One new event: the ErrorMessageRemoved publication for the deletion.
+    assert_eq!(env.events().all().events().len(), events_before + 1);
+
+    // Repeated removal of the same code and language: a no-op.
+    let events_before_noop = env.events().all().events().len();
+    let removed_twice = client.remove_error_message(&admin, &3, &en);
+    assert!(!removed_twice, "removing an absent message must report false");
+    // No event distinguishes the no-op from a deletion.
+    assert_eq!(
+        env.events().all().events().len(),
+        events_before_noop,
+        "a no-op removal must not publish ErrorMessageRemoved"
+    );
+
+    // Language membership accounting: "en" still has the code-4 message, so it
+    // must remain a supported language; "es" is unaffected.
+    let languages = client.get_supported_languages();
+    assert!(languages.contains(&en));
+    assert!(languages.contains(&es));
+
+    // Unrelated and sibling messages are untouched.
+    assert_eq!(
+        client.get_error_message(&4, &en),
+        Some(String::from_str(&env, "Unauthorized"))
+    );
+    assert_eq!(
+        client.get_error_message(&3, &es),
+        Some(String::from_str(&env, "Mascota no encontrada"))
+    );
+    assert_eq!(client.get_error_message(&3, &en), None);
+}
+
+/// Issue #605: removing the last message of a language drops the language
+/// from the supported list exactly once, and repeated no-op removals never
+/// disturb the remaining language membership.
+#[test]
+fn test_remove_error_message_language_membership_retired_once() {
+    let (env, client, admin) = setup_env();
+
+    let en = String::from_str(&env, "en");
+    let fr = String::from_str(&env, "fr");
+
+    client.set_error_message(&admin, &3, &en, &String::from_str(&env, "Pet not found"));
+    client.set_error_message(&admin, &3, &fr, &String::from_str(&env, "Animal disparu"));
+
+    // Remove the only English message: "en" leaves the supported list.
+    assert!(client.remove_error_message(&admin, &3, &en));
+    let languages = client.get_supported_languages();
+    assert!(!languages.contains(&en));
+    assert!(languages.contains(&fr));
+
+    // Repeated no-op removals keep "fr" listed and never resurrect "en".
+    assert!(!client.remove_error_message(&admin, &3, &en));
+    assert!(!client.remove_error_message(&admin, &3, &en));
+
+    let languages = client.get_supported_languages();
+    assert!(!languages.contains(&en));
+    assert!(languages.contains(&fr));
 }
 
 // --- AUTHORIZATION ---

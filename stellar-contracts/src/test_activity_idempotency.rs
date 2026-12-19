@@ -318,7 +318,7 @@ fn test_duplicate_at_exact_window_boundary() {
     let (env, client, _admin, _owner, pet_id) = setup_env();
 
     // Add first activity
-    client.add_activity_record(
+    let id1 = client.add_activity_record(
         &pet_id,
         &ActivityType::Walk,
         &30,
@@ -327,24 +327,23 @@ fn test_duplicate_at_exact_window_boundary() {
         &String::from_str(&env, "Walk"),
     );
 
-    // Advance time by exactly 60 seconds
+    // Advance time by exactly 60 seconds. Issue #607: a retry landing exactly
+    // on the recalculated cutoff (now == submitted_at + window) counts as
+    // expired, so the resubmission is accepted.
     env.ledger().with_mut(|li| {
         li.timestamp = li.timestamp.saturating_add(60);
     });
 
-    // Try to add duplicate at exact boundary (should still fail)
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        client.add_activity_record(
-            &pet_id,
-            &ActivityType::Walk,
-            &30,
-            &5,
-            &1000,
-            &String::from_str(&env, "Walk"),
-        );
-    }));
+    let id2 = client.add_activity_record(
+        &pet_id,
+        &ActivityType::Walk,
+        &30,
+        &5,
+        &1000,
+        &String::from_str(&env, "Walk"),
+    );
 
-    assert!(result.is_err());
+    assert!(id2 > id1);
 }
 
 #[test]
@@ -437,12 +436,52 @@ fn test_same_timestamp_different_types_different_keys() {
     assert!(id2 > id1);
 }
 
+/// Issue #606: the legacy replay key hashes the exact supplied fields, so two
+/// activities of the same type that share a duration bucket but differ in
+/// intensity, distance or notes are stored as distinct records.
 #[test]
-#[should_panic(expected = "DuplicateActivity")]
-fn test_same_key_components_duplicate_detected() {
+fn test_same_bucket_different_components_are_distinct_records() {
     let (env, client, _admin, _owner, pet_id) = setup_env();
 
-    // Add first activity
+    let id1 = client.add_activity_record(
+        &pet_id,
+        &ActivityType::Walk,
+        &30,
+        &5,
+        &1000,
+        &String::from_str(&env, "First walk"),
+    );
+
+    // Same ten-minute duration bucket (30 and 35), different notes.
+    let id2 = client.add_activity_record(
+        &pet_id,
+        &ActivityType::Walk,
+        &35,
+        &5,
+        &1000,
+        &String::from_str(&env, "Second walk"),
+    );
+
+    // Identical duration, differing intensity and distance.
+    let id3 = client.add_activity_record(
+        &pet_id,
+        &ActivityType::Walk,
+        &30,
+        &8,
+        &2000,
+        &String::from_str(&env, "Third walk"),
+    );
+
+    assert!(id3 > id2 && id2 > id1);
+    assert_eq!(client.get_pet_activity_count(&pet_id), 3);
+}
+
+/// Issue #606: an exact repeat of every supplied field is still a duplicate.
+#[test]
+#[should_panic(expected = "DuplicateActivity")]
+fn test_identical_fields_still_detected_as_duplicate() {
+    let (env, client, _admin, _owner, pet_id) = setup_env();
+
     client.add_activity_record(
         &pet_id,
         &ActivityType::Walk,
@@ -452,15 +491,13 @@ fn test_same_key_components_duplicate_detected() {
         &String::from_str(&env, "First walk"),
     );
 
-    // Add with same pet_id, activity_type, timestamp but different other params
-    // Should still be detected as duplicate
     client.add_activity_record(
         &pet_id,
         &ActivityType::Walk,
-        &60,  // Different duration
-        &8,   // Different intensity
-        &2000, // Different distance
-        &String::from_str(&env, "Second walk"), // Different notes
+        &30,
+        &5,
+        &1000,
+        &String::from_str(&env, "First walk"),
     );
 }
 
@@ -658,4 +695,230 @@ fn test_purge_removes_dangling_index_entry() {
             "dangling entry must not be reinserted into the index"
         );
     });
+}
+
+// --- LIVE REPLAY-WINDOW SEMANTICS (Issue #607) ---
+
+/// Extending the window re-protects a replay key that was already stored under
+/// the previous, shorter setting.
+#[test]
+fn test_window_extension_reprotects_stored_entry() {
+    let (env, client, admin, _owner, pet_id) = setup_env();
+
+    // Submit under the default 60-second window.
+    client.add_activity_record(
+        &pet_id,
+        &ActivityType::Walk,
+        &30,
+        &5,
+        &1000,
+        &String::from_str(&env, "Walk"),
+    );
+
+    // Extend the window to 120 seconds; eligibility of the stored key is
+    // recalculated live.
+    client.set_activity_idempotency_window(&admin, &120);
+
+    // +61s: still before the recalculated cutoff, so the retry is rejected.
+    env.ledger().with_mut(|li| {
+        li.timestamp = li.timestamp.saturating_add(61);
+    });
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.add_activity_record(
+            &pet_id,
+            &ActivityType::Walk,
+            &30,
+            &5,
+            &1000,
+            &String::from_str(&env, "Walk"),
+        );
+    }));
+    assert!(result.is_err());
+
+    // Advance to exactly the recalculated cutoff (+120s total): accepted.
+    env.ledger().with_mut(|li| {
+        li.timestamp = li.timestamp.saturating_add(59);
+    });
+    let id2 = client.add_activity_record(
+        &pet_id,
+        &ActivityType::Walk,
+        &30,
+        &5,
+        &1000,
+        &String::from_str(&env, "Walk"),
+    );
+    assert!(id2 > 0);
+}
+
+/// Shortening the window live makes an earlier submission immediately eligible
+/// again.
+#[test]
+fn test_window_shortening_releases_stored_entry() {
+    let (env, client, admin, _owner, pet_id) = setup_env();
+
+    client.add_activity_record(
+        &pet_id,
+        &ActivityType::Walk,
+        &30,
+        &5,
+        &1000,
+        &String::from_str(&env, "Walk"),
+    );
+
+    client.set_activity_idempotency_window(&admin, &30);
+
+    env.ledger().with_mut(|li| {
+        li.timestamp = li.timestamp.saturating_add(31);
+    });
+
+    let id2 = client.add_activity_record(
+        &pet_id,
+        &ActivityType::Walk,
+        &30,
+        &5,
+        &1000,
+        &String::from_str(&env, "Walk"),
+    );
+    assert!(id2 > 0);
+}
+
+/// A window of zero disables the time comparison even for a key that was
+/// stored while a nonzero window was active.
+#[test]
+fn test_window_zero_disables_time_comparison_for_stored_entry() {
+    let (env, client, admin, _owner, pet_id) = setup_env();
+
+    let id1 = client.add_activity_record(
+        &pet_id,
+        &ActivityType::Walk,
+        &30,
+        &5,
+        &1000,
+        &String::from_str(&env, "Walk"),
+    );
+
+    client.set_activity_idempotency_window(&admin, &0);
+
+    let id2 = client.add_activity_record(
+        &pet_id,
+        &ActivityType::Walk,
+        &30,
+        &5,
+        &1000,
+        &String::from_str(&env, "Walk"),
+    );
+    assert!(id2 > id1);
+}
+
+// --- REQUEST-SCOPED REPLAY KEYS (Issue #606) ---
+
+/// Retrying one request returns the original record and never appends a second
+/// one; a different request ID appends a distinct record even when the
+/// activity fields fall into the same duration bucket.
+#[test]
+fn test_request_id_retry_returns_original_record() {
+    let (env, client, _admin, _owner, pet_id) = setup_env();
+
+    let req1 = String::from_str(&env, "req-1");
+    let req2 = String::from_str(&env, "req-2");
+
+    let id1 = client.add_activity_record_with_request_id(
+        &pet_id,
+        &ActivityType::Walk,
+        &30,
+        &5,
+        &1000,
+        &String::from_str(&env, "First walk"),
+        &req1,
+    );
+
+    // Nearby activity in the same duration bucket, different request ID.
+    let id2 = client.add_activity_record_with_request_id(
+        &pet_id,
+        &ActivityType::Walk,
+        &35,
+        &5,
+        &1000,
+        &String::from_str(&env, "Second walk"),
+        &req2,
+    );
+    assert!(id2 > id1);
+
+    // Retry of the first request: same request ID (activity fields are not
+    // part of the request-scoped key), so the original record is returned.
+    let retried = client.add_activity_record_with_request_id(
+        &pet_id,
+        &ActivityType::Walk,
+        &30,
+        &5,
+        &1000,
+        &String::from_str(&env, "Retried walk"),
+        &req1,
+    );
+    assert_eq!(retried, id1);
+
+    // Exactly two records were appended for this pet.
+    assert_eq!(client.get_pet_activity_count(&pet_id), 2);
+}
+
+/// Request-scoped replay keys are pet-scoped: the same request ID may be reused
+/// for a different pet.
+#[test]
+fn test_request_id_scope_is_per_pet() {
+    let (env, client, _admin, owner, pet_id1) = setup_env();
+
+    let pet_id2 = client.register_pet(
+        &owner,
+        &String::from_str(&env, "TestPet2"),
+        &String::from_str(&env, "2021-01-01"),
+        &Gender::Female,
+        &Species::Cat,
+        &String::from_str(&env, "TestBreed2"),
+        &String::from_str(&env, "White"),
+        &15u32,
+        &None,
+        &PrivacyLevel::Public,
+    );
+
+    let shared_request = String::from_str(&env, "shared-request");
+
+    let id1 = client.add_activity_record_with_request_id(
+        &pet_id1,
+        &ActivityType::Walk,
+        &30,
+        &5,
+        &1000,
+        &String::from_str(&env, "Walk"),
+        &shared_request,
+    );
+    let id2 = client.add_activity_record_with_request_id(
+        &pet_id2,
+        &ActivityType::Walk,
+        &30,
+        &5,
+        &1000,
+        &String::from_str(&env, "Walk"),
+        &shared_request,
+    );
+
+    assert!(id2 > id1);
+    assert_eq!(client.get_pet_activity_count(&pet_id1), 1);
+    assert_eq!(client.get_pet_activity_count(&pet_id2), 1);
+}
+
+/// An empty request ID is rejected.
+#[test]
+#[should_panic]
+fn test_request_id_empty_rejected() {
+    let (env, client, _admin, _owner, pet_id) = setup_env();
+
+    client.add_activity_record_with_request_id(
+        &pet_id,
+        &ActivityType::Walk,
+        &30,
+        &5,
+        &1000,
+        &String::from_str(&env, "Walk"),
+        &String::from_str(&env, ""),
+    );
 }

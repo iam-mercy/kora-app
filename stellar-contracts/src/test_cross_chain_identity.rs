@@ -163,4 +163,102 @@ mod test_cross_chain_identity {
             &external_id,
         );
     }
+
+    /// Issue #608: registering a new address for the same (pet, chain) pair
+    /// replaces the identity — the new address resolves to the pet, the
+    /// replaced address is retired and resolves to `None`, and mappings for the
+    /// pet's other chains are untouched.
+    #[test]
+    fn test_replacement_retires_previous_reverse_mapping() {
+        let (env, client, pet_id, owner) = setup();
+
+        let chain_id = String::from_str(&env, "ethereum");
+        let other_chain = String::from_str(&env, "polygon");
+        let old_address = String::from_str(&env, "0xabc123");
+        let new_address = String::from_str(&env, "0xdef456");
+        let other_chain_address = String::from_str(&env, "0xpoly789");
+
+        assert!(client.register_cross_chain_id(
+            &pet_id,
+            &owner,
+            &chain_id,
+            &old_address,
+        ));
+        assert!(client.register_cross_chain_id(
+            &pet_id,
+            &owner,
+            &other_chain,
+            &other_chain_address,
+        ));
+
+        // Replace the ethereum identity for the same pet.
+        assert!(client.register_cross_chain_id(
+            &pet_id,
+            &owner,
+            &chain_id,
+            &new_address,
+        ));
+
+        // New address resolves to the pet.
+        let resolved_new = client
+            .resolve_cross_chain(&chain_id, &new_address)
+            .expect("new address should resolve to the pet");
+        assert_eq!(resolved_new, pet_id);
+
+        // Replaced address is retired and no longer resolves.
+        assert_eq!(client.resolve_cross_chain(&chain_id, &old_address), None);
+
+        // Mapping on another chain is unaffected by the replacement.
+        let resolved_other = client
+            .resolve_cross_chain(&other_chain, &other_chain_address)
+            .expect("other-chain mapping should still resolve");
+        assert_eq!(resolved_other, pet_id);
+    }
+
+    /// Issue #608: replacement preserves the uniqueness rule for the newly
+    /// registered address — a pet cannot replace its identity with an address
+    /// that is already registered for another pet on the same chain.
+    #[test]
+    #[should_panic]
+    fn test_replacement_rejects_address_already_in_use() {
+        let (env, client, pet_id, owner) = setup();
+        let other_owner = Address::generate(&env);
+        let other_pet = client.register_pet(
+            &other_owner,
+            &String::from_str(&env, "Milo"),
+            &String::from_str(&env, "2021-02-02"),
+            &Gender::Male,
+            &Species::Cat,
+            &String::from_str(&env, "Tabby"),
+            &String::from_str(&env, "Gray"),
+            &12u32,
+            &None,
+            &PrivacyLevel::Public,
+        );
+
+        let chain_id = String::from_str(&env, "ethereum");
+        let address_a = String::from_str(&env, "0xaaa111");
+        let address_b = String::from_str(&env, "0xbbb222");
+
+        assert!(client.register_cross_chain_id(
+            &pet_id,
+            &owner,
+            &chain_id,
+            &address_a,
+        ));
+        assert!(client.register_cross_chain_id(
+            &other_pet,
+            &other_owner,
+            &chain_id,
+            &address_b,
+        ));
+
+        // pet tries to replace its identity with the other pet's address.
+        let _ = client.register_cross_chain_id(
+            &pet_id,
+            &owner,
+            &chain_id,
+            &address_b,
+        );
+    }
 }

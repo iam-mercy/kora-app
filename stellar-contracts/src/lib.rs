@@ -101,10 +101,18 @@ pub enum ActivityKey {
     PetStreakLastRecordDate(u64), // pet_id -> last activity date (for gap detection)
 
     // Idempotency tracking (Issue #685)
-    ActivityIdempotencyKey(Bytes), // hash(pet_id, activity_type, start_ts) -> timestamp
+    // hash(pet_id, activity_type, duration, intensity, distance, notes) -> timestamp
+    ActivityIdempotencyKey(Bytes),
     ActivityIdempotencyKeyCount,
     ActivityIdempotencyKeyIndex(u64),
     IdempotencyWindow,             // Configurable time window in seconds (default 60)
+
+    // Exact replay identifiers supplied by clients (Issue #606).
+    // Maps hash(pet_id, request_id) -> activity_id. The key is pet-scoped and
+    // permanent: a retried request resolves to the original activity instead
+    // of appending a second record, and these entries are deliberately not
+    // subject to the replay window or to purge_expired_idempotency_keys.
+    ActivityRequestIdempotencyKey(Bytes),
 }
 
 #[contracttype]
@@ -5818,9 +5826,17 @@ impl KoraContract {
         Self::batch_set_error_messages(env, admin, messages);
     }
 
-    /// Remove an error message for a specific error code and language
-    /// Only callable by admin
-    pub fn remove_error_message(env: Env, admin: Address, error_code: u32, language: String) {
+    /// Remove an error message for a specific error code and language.
+    /// Only callable by admin.
+    ///
+    /// Returns `true` when a message existed and was deleted, and `false`
+    /// when the `(error_code, language)` key was already absent, making the
+    /// call a no-op. The `ErrorMessageRemoved` event is published only for a
+    /// real deletion, so indexers can distinguish an actual removal from a
+    /// repeated request targeting the same code and language (Issue #605).
+    /// Language membership accounting — the per-language message count and the
+    /// supported-languages list — is adjusted only on a real deletion.
+    pub fn remove_error_message(env: Env, admin: Address, error_code: u32, language: String) -> bool {
         Self::require_admin_auth(&env, &admin);
 
         let msg_key = ErrorRegistryKey::ErrorMessage((error_code, language.clone()));
@@ -5850,12 +5866,14 @@ impl KoraContract {
                     .instance()
                     .set(&ErrorRegistryKey::SupportedLanguages, &retained);
             }
+
+            env.events().publish(
+                (Symbol::new(&env, "ErrorMessageRemoved"), error_code),
+                language,
+            );
         }
 
-        env.events().publish(
-            (Symbol::new(&env, "ErrorMessageRemoved"), error_code),
-            language,
-        );
+        existed
     }
 
     // --- BEHAVIOR RECORDS (Issue #798) ---
@@ -14201,6 +14219,31 @@ impl KoraContract {
         matches
     }
 
+    /// Maximum byte length of a client-supplied activity request ID (Issue #606).
+    const MAX_ACTIVITY_REQUEST_ID_LEN: u32 = 128;
+
+    /// Legacy activity submission entrypoint (Issue #606).
+    ///
+    /// The replay key is derived from every supplied activity field — pet,
+    /// type, exact duration, intensity, distance and notes — so separate
+    /// activities of the same type are no longer collapsed onto one
+    /// ten-minute duration bucket and distance/notes differences no longer
+    /// alias two distinct submissions into a single replay key. Exact repeats
+    /// inside the replay window are still rejected with `DuplicateActivity`.
+    ///
+    /// Replay-window semantics (Issue #607): the window is applied live. On
+    /// every submission the expiry of an already-stored replay key is
+    /// recomputed as `stored submission time + <window currently configured>`
+    /// and compared against the current ledger time, so changing the setting
+    /// immediately changes eligibility of pre-existing entries:
+    ///
+    /// * Extending the window re-protects entries that had already aged out.
+    /// * Shortening the window can make an earlier submission eligible again.
+    /// * A window of `0` disables the time comparison entirely —
+    ///   `now < submitted_at + 0` is never true — so every submission is
+    ///   accepted, including exact repeats.
+    /// * A retry that lands exactly on the recalculated cutoff
+    ///   (`now == submitted_at + window`) counts as expired and is accepted.
     pub fn add_activity_record(
         env: Env,
         pet_id: u64,
@@ -14211,11 +14254,7 @@ impl KoraContract {
         notes: String,
     ) -> u64 {
         // Verify pet exists
-        let _pet = env
-            .storage()
-            .instance()
-            .get::<DataKey, Pet>(&DataKey::Pet(pet_id))
-            .unwrap_or_else(|| panic_with_error!(&env, ContractError::PetNotFound));
+        Self::require_activity_pet(&env, pet_id);
 
         let now = env.ledger().timestamp();
         let window: u64 = env
@@ -14224,18 +14263,24 @@ impl KoraContract {
             .get(&ActivityKey::IdempotencyWindow)
             .unwrap_or(60); // Default 60 seconds
 
-        // Create idempotency key from activity components
-        // Use: activity_type (as u32) + pet_id + rounded duration
-        let mut key_bytes = [0u8; 32];
-        let activity_u32 = activity_type.clone() as u32;
-        key_bytes[0..4].copy_from_slice(&activity_u32.to_le_bytes());
-        key_bytes[4..12].copy_from_slice(&pet_id.to_le_bytes());
-        let rounded_duration = (duration_minutes / 10) as u64;
-        key_bytes[12..20].copy_from_slice(&rounded_duration.to_le_bytes());
+        // Exact replay identifier for the supplied fields (Issue #606): the
+        // legacy entrypoint hashes pet + type + exact duration + intensity +
+        // distance + notes, replacing the previous duration-bucketed key.
+        let replay_key: Bytes = Self::activity_fields_replay_key(
+            &env,
+            pet_id,
+            &activity_type,
+            duration_minutes,
+            intensity,
+            distance_meters,
+            &notes,
+        );
+        let idem_key = ActivityKey::ActivityIdempotencyKey(replay_key.clone());
 
-        let idem_key = ActivityKey::ActivityIdempotencyKey(Bytes::from_array(&env, &key_bytes));
-
-        // Check if key exists and is not expired
+        // Check if key exists and is not expired. The window is read live on
+        // every call (Issue #607), so operator changes to
+        // `set_activity_idempotency_window` apply retroactively to keys that
+        // are already stored.
         let mut key_is_registered = false;
         if let Some(submitted_at) = env.storage().instance().get::<ActivityKey, u64>(&idem_key) {
             key_is_registered = true;
@@ -14256,13 +14301,178 @@ impl KoraContract {
             let next_key_index = safe_increment(key_count);
             env.storage().instance().set(
                 &ActivityKey::ActivityIdempotencyKeyIndex(next_key_index),
-                &Bytes::from_array(&env, &key_bytes),
+                &replay_key,
             );
             env.storage()
                 .instance()
                 .set(&ActivityKey::ActivityIdempotencyKeyCount, &next_key_index);
         }
 
+        Self::store_activity_record(
+            &env,
+            pet_id,
+            activity_type,
+            duration_minutes,
+            intensity,
+            distance_meters,
+            notes,
+            now,
+        )
+    }
+
+    /// Opt-in activity submission with an explicit client request ID (Issue #606).
+    ///
+    /// Deduplication is keyed on `(pet_id, request_id)` only: the request ID
+    /// is stored exactly as supplied (no duration bucketing, and the activity
+    /// fields are not part of the replay key) and is scoped to the submitting
+    /// pet, so the same request ID may be reused for a different pet. Retrying
+    /// one request returns the activity ID of the record that the first
+    /// attempt appended and never appends a second record; submitting a
+    /// different request ID always appends a new record, even when the
+    /// activity fields fall into the same duration bucket. Request-scoped
+    /// replay keys are permanent — they ignore the replay window and
+    /// `purge_expired_idempotency_keys`.
+    ///
+    /// # Errors
+    /// * `ContractError::InvalidInput` – `request_id` is empty.
+    /// * `ContractError::InputTooLong`  – `request_id` exceeds 128 bytes.
+    /// * `ContractError::PetNotFound`    – the pet does not exist.
+    pub fn add_activity_record_with_request_id(
+        env: Env,
+        pet_id: u64,
+        activity_type: ActivityType,
+        duration_minutes: u32,
+        intensity: u32,
+        distance_meters: u32,
+        notes: String,
+        request_id: String,
+    ) -> u64 {
+        if request_id.len() == 0 {
+            panic_with_error!(&env, ContractError::InvalidInput);
+        }
+        if request_id.len() > Self::MAX_ACTIVITY_REQUEST_ID_LEN {
+            panic_with_error!(&env, ContractError::InputTooLong);
+        }
+
+        // Verify pet exists
+        Self::require_activity_pet(&env, pet_id);
+
+        let request_key = ActivityKey::ActivityRequestIdempotencyKey(
+            Self::activity_request_replay_key(&env, pet_id, &request_id),
+        );
+        if let Some(existing_activity_id) = env
+            .storage()
+            .instance()
+            .get::<ActivityKey, u64>(&request_key)
+        {
+            // Retry of an already-processed request: return the original
+            // record instead of appending a second one (Issue #606).
+            return existing_activity_id;
+        }
+
+        let activity_id = Self::store_activity_record(
+            &env,
+            pet_id,
+            activity_type,
+            duration_minutes,
+            intensity,
+            distance_meters,
+            notes,
+            env.ledger().timestamp(),
+        );
+        env.storage()
+            .instance()
+            .set(&request_key, &activity_id);
+        activity_id
+    }
+
+    /// Return the number of activity records stored for a pet.
+    ///
+    /// This is the history-count surface used to observe that a retried
+    /// request-scoped submission (Issue #606) did not append a second record.
+    pub fn get_pet_activity_count(env: Env, pet_id: u64) -> u64 {
+        env.storage()
+            .instance()
+            .get(&ActivityKey::PetActivityCount(pet_id))
+            .unwrap_or(0)
+    }
+
+    /// Panic with `PetNotFound` unless the pet exists (activity entrypoints).
+    fn require_activity_pet(env: &Env, pet_id: u64) {
+        let _pet = env
+            .storage()
+            .instance()
+            .get::<DataKey, Pet>(&DataKey::Pet(pet_id))
+            .unwrap_or_else(|| panic_with_error!(env, ContractError::PetNotFound));
+    }
+
+    /// SHA-256 replay-key preimage over the exact supplied activity fields.
+    fn activity_fields_replay_key(
+        env: &Env,
+        pet_id: u64,
+        activity_type: &ActivityType,
+        duration_minutes: u32,
+        intensity: u32,
+        distance_meters: u32,
+        notes: &String,
+    ) -> Bytes {
+        let mut preimage = Bytes::new(env);
+        for byte in pet_id.to_be_bytes() {
+            preimage.push_back(byte);
+        }
+        let activity_u32 = activity_type.clone() as u32;
+        for byte in activity_u32.to_be_bytes() {
+            preimage.push_back(byte);
+        }
+        for byte in duration_minutes.to_be_bytes() {
+            preimage.push_back(byte);
+        }
+        for byte in intensity.to_be_bytes() {
+            preimage.push_back(byte);
+        }
+        for byte in distance_meters.to_be_bytes() {
+            preimage.push_back(byte);
+        }
+        Self::push_string_bytes(env, &mut preimage, notes);
+        env.crypto().sha256(&preimage).into()
+    }
+
+    /// SHA-256 replay-key preimage over `(pet_id, request_id)`.
+    fn activity_request_replay_key(env: &Env, pet_id: u64, request_id: &String) -> Bytes {
+        let mut preimage = Bytes::new(env);
+        for byte in pet_id.to_be_bytes() {
+            preimage.push_back(byte);
+        }
+        Self::push_string_bytes(env, &mut preimage, request_id);
+        env.crypto().sha256(&preimage).into()
+    }
+
+    /// Append a bounded copy of a string's bytes to a hash preimage.
+    fn push_string_bytes(env: &Env, preimage: &mut Bytes, value: &String) {
+        let mut buf = [0u8; 1024];
+        let len = value.len() as usize;
+        let buf_len = len.min(buf.len());
+        value.copy_into_slice(&mut buf[..buf_len]);
+        for byte in buf.iter().take(buf_len) {
+            preimage.push_back(*byte);
+        }
+    }
+
+    /// Allocate, persist and index one activity record; return its ID.
+    ///
+    /// Shared by the legacy replay-key entrypoint and the request-scoped
+    /// entrypoint (Issue #606). `now` is the ledger timestamp captured by the
+    /// calling entrypoint.
+    fn store_activity_record(
+        env: &Env,
+        pet_id: u64,
+        activity_type: ActivityType,
+        duration_minutes: u32,
+        intensity: u32,
+        distance_meters: u32,
+        notes: String,
+        now: u64,
+    ) -> u64 {
         // Allocate new activity ID
         let activity_count: u64 = env
             .storage()
@@ -14325,7 +14535,7 @@ impl KoraContract {
                 current_streak: 0,
                 longest_streak: 0,
                 last_activity_date: 0,
-                milestones_reached: Vec::new(&env),
+                milestones_reached: Vec::new(env),
             });
 
         let last_day = streak.last_activity_date;
@@ -14382,7 +14592,7 @@ impl KoraContract {
                     // Emit a streak-milestone event.
                     env.events().publish(
                         (
-                            soroban_sdk::Symbol::new(&env, "streak_milestone"),
+                            soroban_sdk::Symbol::new(env, "streak_milestone"),
                             pet_id,
                         ),
                         StreakMilestoneEvent {
@@ -14448,6 +14658,17 @@ impl KoraContract {
             .contains(&milestone_days)
     }
 
+    /// Set the activity replay window, in seconds (Issue #607).
+    ///
+    /// The window is applied live: on every submission the expiry of an
+    /// already-stored replay key is recomputed as
+    /// `stored submission time + <window currently configured>`, so changing
+    /// this setting immediately changes the eligibility of pre-existing
+    /// entries. Extending the window re-protects keys that had already aged
+    /// out; shortening it can make an earlier submission eligible again; a
+    /// window of `0` disables the time comparison entirely, so every
+    /// submission is accepted, including exact repeats. Request-scoped replay
+    /// keys (Issue #606) are permanent and ignore this setting.
     pub fn set_activity_idempotency_window(env: Env, admin: Address, window_seconds: u64) {
         admin.require_auth();
         if !Self::is_admin_address(&env, &admin) {
@@ -14458,6 +14679,10 @@ impl KoraContract {
             .set(&ActivityKey::IdempotencyWindow, &window_seconds);
     }
 
+    /// Remove expired legacy replay keys and compact the key index.
+    ///
+    /// Only legacy field-derived replay keys are considered: request-scoped
+    /// replay keys (Issue #606) are permanent and are never purged here.
     pub fn purge_expired_idempotency_keys(env: Env, admin: Address) -> u32 {
         admin.require_auth();
         if !Self::is_admin_address(&env, &admin) {
@@ -15849,6 +16074,16 @@ impl KoraContract {
     /// * Each `(chain_name, external_address)` pair may only be registered once.
     /// * Only the current pet owner may call this function.
     ///
+    /// # Replacement semantics (Issue #608)
+    /// A pet holds at most one external address per chain. Registering a new
+    /// address for a `(pet, chain)` pair that already has one replaces the old
+    /// identity: the forward mapping is overwritten and the previous reverse
+    /// entry (`(chain, previous address) -> pet`) is retired — removed from
+    /// storage, so `resolve_cross_chain` returns `None` for the replaced
+    /// address. Reverse entries for the pet's other chains are untouched, and
+    /// the new `(chain, address)` pair must still be globally unique, exactly
+    /// like a first registration.
+    ///
     /// # Events
     /// Emits `CrossChainIdentityRegistered` on success.
     ///
@@ -15898,10 +16133,26 @@ impl KoraContract {
             panic_with_error!(&env, ContractError::InvalidInput); // (chain, address) pair already registered
         }
 
+        // --- replacement semantics (Issue #608) ---
+        // Overwrite the forward mapping for (pet, chain) and retire the
+        // previous reverse entry so the replaced address stops resolving to
+        // this pet. Mappings for the pet's other chains are left untouched.
+        let forward_key = CrossChainKey::KoraMapping((pet_id, chain_name.clone()));
+        if let Some(previous_address) = env
+            .storage()
+            .instance()
+            .get::<CrossChainKey, String>(&forward_key)
+        {
+            env.storage().instance().remove(&CrossChainKey::ChainLookup((
+                chain_name.clone(),
+                previous_address,
+            )));
+        }
+
         // --- store forward mapping: pet_id → (chain, address) ---
         env.storage()
             .instance()
-            .set(&CrossChainKey::KoraMapping((pet_id, chain_name.clone())), &external_address);
+            .set(&forward_key, &external_address);
 
         // --- store reverse mapping: (chain, address) → pet_id ---
         env.storage().instance().set(&lookup_key, &pet_id);
@@ -15924,7 +16175,9 @@ impl KoraContract {
     /// Resolves an external chain identity back to a Kora pet ID.
     ///
     /// Returns `Some(pet_id)` if the `(chain_name, external_address)` pair has
-    /// been registered, or `None` if it is unknown.
+    /// been registered, or `None` if it is unknown. Addresses that were
+    /// replaced by a newer registration for the same pet and chain are retired
+    /// (Issue #608) and also resolve to `None`.
     pub fn resolve_cross_chain(
         env: Env,
         chain_name: String,
