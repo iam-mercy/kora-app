@@ -102,6 +102,58 @@ pub enum TransferType {
 /// ADOPTION WAITING PERIOD (Issue #653)
 /// ======================================================
 
+/// Configuration for the adoption waiting period.
+///
+/// # Waiting-period vs expiry: how the two fields interact (Issue #620)
+///
+/// An adoption flows through two distinct time windows anchored at `signed_at`
+/// (the ledger timestamp when `sign_adoption` was called):
+///
+/// ```text
+/// signed_at
+///    │
+///    ├──────────────────── waiting_period_days ──────────────────────► earliest completion
+///    │                                                                   (complete_adoption)
+///    │
+///    └──────────────────── expiry_seconds ───────────────────────────► earliest cleanup
+///                                                                       (cancel_expired_adoption)
+/// ```
+///
+/// **`waiting_period_days`** – minimum time (in whole days, converted to
+/// seconds as `waiting_period_days * 86 400`) the adopter must wait before
+/// calling `complete_adoption`. A value of `0` means the adoption can be
+/// completed immediately.
+///
+/// **`expiry_seconds`** – how long a *pending* adoption may remain
+/// unfinished before anyone can call `cancel_expired_adoption` to clean it
+/// up. A value of `0` means the default [`ADOPTION_EXPIRY_SECONDS`] (30 days)
+/// applies. If this field is non-zero it overrides the default.
+///
+/// **Important interaction:** when `waiting_period_days` is large the two
+/// windows may overlap or even swap order. The contract does NOT enforce that
+/// `expiry_seconds > waiting_period_days * 86400`; it is the operator's
+/// responsibility to configure a sensible pair.
+///
+/// ## Worked example
+///
+/// Default config: `waiting_period_days = 7`, `expiry_seconds = 0` (→ 30 days).
+/// ```
+/// signed_at = 0
+///
+/// earliest completion : 0 + 7 * 86 400 =   604 800 s  (~7 days)
+/// earliest cleanup    : 0 + 2 592 000   = 2 592 000 s  (~30 days)
+/// ```
+/// Both operations are available within the 30-day window.
+///
+/// Long waiting-period config: `waiting_period_days = 45`, `expiry_seconds = 0`.
+/// ```
+/// earliest completion : 0 + 45 * 86 400 = 3 888 000 s  (~45 days)
+/// earliest cleanup    : 0 + 2 592 000    = 2 592 000 s  (~30 days)
+/// ```
+/// Here the cleanup window opens *before* the completion window. An incomplete
+/// adoption could be cancelled before the adopter has a chance to finalise it.
+/// Operators running long waiting periods should set `expiry_seconds` to a
+/// value strictly greater than `waiting_period_days * 86 400`.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdoptionConfig {
@@ -194,12 +246,19 @@ fn validate_len(env: &Env, s: &String, max: u32) {
 /// Key payload for [`DataKey::TrustedUpdateApproval`]. Soroban contract
 /// enums do not support named variant fields, so the ordering is fixed by
 /// this named struct instead: `proposal` is the proposed new trusted
-/// contract address, `approver` is the admin granting approval.
+/// contract address, `approver` is the admin granting approval, and `round`
+/// is the generation counter incremented after every successful update (Issue #617).
+/// A vote cast in round N can never carry forward into round N+1, which prevents
+/// partial approvals from a previous proposal from counting toward a later one.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TrustedUpdateApprovalKey {
     pub proposal: Address,
     pub approver: Address,
+    /// Monotonically increasing generation counter. Starts at 0 and is
+    /// incremented on every successful `update_trusted_contract` call so
+    /// that approvals are automatically invalidated across rounds.
+    pub round: u32,
 }
 
 #[contracttype]
@@ -209,7 +268,14 @@ enum DataKey {
     EscrowedTransfer(u64),
     OwnershipCount(u64),
     OwnershipEntry((u64, u64)),
+    // Legacy flat vector — kept for reads during migration (Issue #621).
     OwnerPets(Address),
+    // Indexed per-owner pet storage (Issue #621): slot index → pet_id.
+    // OwnerPetCount holds the next-slot counter (high-water mark, never
+    // decremented). OwnerPetIndex maps a (owner, slot) pair to a pet_id;
+    // slots whose pet has been removed hold None.
+    OwnerPetCount(Address),
+    OwnerPetIndex((Address, u64)),
     CustodyChain(u64),
     // Trusted contract / multisig keys
     TrustedContract,
@@ -217,6 +283,8 @@ enum DataKey {
     TrustedThreshold,
     // Per-admin approval for updating the trusted contract address.
     TrustedUpdateApproval(TrustedUpdateApprovalKey),
+    // Monotonic round counter for trusted-contract update proposals (Issue #617).
+    TrustedUpdateRound,
     // Adoption waiting period (Issue #653)
     AdoptionConfig,                     // global -> AdoptionConfig
     PendingAdoption(u64),               // pet_id -> PendingAdoption
@@ -413,6 +481,17 @@ fn save_owner_pet_ids(env: &Env, owner: &Address, pet_ids: &Vec<u64>) {
         .set(&DataKey::OwnerPets(owner.clone()), pet_ids);
 }
 
+/// Returns the high-water slot count for the indexed owner list (Issue #621).
+/// Each `add_pet_to_owner` call appends at `count` and increments; removals
+/// write `None` to the slot but do NOT decrement the counter, so the sequence
+/// is preserved and gaps are simply skipped by readers.
+fn get_owner_pet_index_count(env: &Env, owner: &Address) -> u64 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::OwnerPetCount(owner.clone()))
+        .unwrap_or(0u64)
+}
+
 fn add_pet_to_owner(env: &Env, owner: &Address, pet_id: u64) {
     let set_key = DataKey::OwnerPetSet((owner.clone(), pet_id));
     if env.storage().persistent().has(&set_key) {
@@ -420,9 +499,22 @@ fn add_pet_to_owner(env: &Env, owner: &Address, pet_id: u64) {
     }
 
     env.storage().persistent().set(&set_key, &true);
+
+    // Legacy flat vector — kept in sync for backward compatibility.
     let mut pet_ids = get_owner_pet_ids(env, owner);
     pet_ids.push_back(pet_id);
     save_owner_pet_ids(env, owner, &pet_ids);
+
+    // Indexed storage (Issue #621): append at the next slot.
+    let slot = get_owner_pet_index_count(env, owner);
+    env.storage().persistent().set(
+        &DataKey::OwnerPetIndex((owner.clone(), slot)),
+        &pet_id,
+    );
+    env.storage().persistent().set(
+        &DataKey::OwnerPetCount(owner.clone()),
+        &(slot + 1),
+    );
 }
 
 fn remove_pet_from_owner(env: &Env, owner: &Address, pet_id: u64) {
@@ -430,6 +522,7 @@ fn remove_pet_from_owner(env: &Env, owner: &Address, pet_id: u64) {
         .persistent()
         .remove(&DataKey::OwnerPetSet((owner.clone(), pet_id)));
 
+    // Legacy flat vector update.
     let pet_ids = get_owner_pet_ids(env, owner);
     let mut updated_pet_ids = Vec::new(env);
 
@@ -440,6 +533,24 @@ fn remove_pet_from_owner(env: &Env, owner: &Address, pet_id: u64) {
     }
 
     save_owner_pet_ids(env, owner, &updated_pet_ids);
+
+    // Indexed storage: scan and tombstone the first matching slot (Issue #621).
+    // We scan only the existing slots; the count is never decremented so the
+    // sequence of live slots remains stable for concurrent page reads.
+    let count = get_owner_pet_index_count(env, owner);
+    for slot in 0..count {
+        let slot_key = DataKey::OwnerPetIndex((owner.clone(), slot));
+        if let Some(stored_id) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, u64>(&slot_key)
+        {
+            if stored_id == pet_id {
+                env.storage().persistent().remove(&slot_key);
+                break;
+            }
+        }
+    }
 }
 
 fn get_trusted_contract(env: &Env) -> Address {
@@ -475,13 +586,22 @@ fn require_trusted_multisig_admin(env: &Env, signer: &Address) -> (Vec<Address>,
     (admins, threshold)
 }
 
+fn get_trusted_update_round(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::TrustedUpdateRound)
+        .unwrap_or(0u32)
+}
+
 fn clear_trusted_update_approvals(env: &Env, admins: &Vec<Address>, new_address: &Address) {
+    let round = get_trusted_update_round(env);
     for admin in admins.iter() {
         env.storage()
             .instance()
             .remove(&DataKey::TrustedUpdateApproval(TrustedUpdateApprovalKey {
                 proposal: new_address.clone(),
                 approver: admin,
+                round,
             }));
     }
 }
@@ -554,11 +674,20 @@ impl PetOwnershipContract {
 
     /// Approve a trusted main-contract address update. The new address is
     /// stored once configured multisig approvals reach the configured threshold.
+    ///
+    /// Each call to `update_trusted_contract` is scoped to the current
+    /// **round** (Issue #617). A round is a monotonic generation counter stored
+    /// in [`DataKey::TrustedUpdateRound`]. After every successful update the
+    /// counter advances by one, so approvals recorded in an earlier round are
+    /// never counted toward a future proposal — even when the same target
+    /// address is proposed again.
     pub fn update_trusted_contract(env: Env, new_address: Address, signer: Address) -> bool {
         let (admins, threshold) = require_trusted_multisig_admin(&env, &signer);
+        let round = get_trusted_update_round(&env);
         let approval_key = DataKey::TrustedUpdateApproval(TrustedUpdateApprovalKey {
             proposal: new_address.clone(),
             approver: signer,
+            round,
         });
 
         if !env.storage().instance().has(&approval_key) {
@@ -573,6 +702,7 @@ impl PetOwnershipContract {
                 .has(&DataKey::TrustedUpdateApproval(TrustedUpdateApprovalKey {
                     proposal: new_address.clone(),
                     approver: admin,
+                    round,
                 }))
             {
                 approvals += 1;
@@ -589,9 +719,58 @@ impl PetOwnershipContract {
             .set(&DataKey::TrustedContract, &new_address);
         clear_trusted_update_approvals(&env, &admins, &new_address);
 
+        // Advance the round so future proposals start from a clean slate (Issue #617).
+        env.storage()
+            .instance()
+            .set(&DataKey::TrustedUpdateRound, &(round + 1));
+
         env.events()
             .publish((EVT_TRUSTED_UPDATED,), (previous, new_address));
         true
+    }
+
+    /// Return the approval count and threshold for the current trusted-contract
+    /// update round (Issue #618).
+    ///
+    /// `proposal` is the address being voted on. The function reports:
+    /// - `approvals`: the number of distinct admins who have voted for `proposal`
+    ///   in the **current** round.
+    /// - `threshold`: the number of approvals required for the update to complete.
+    ///
+    /// The view is zero-cost to read before any vote is cast, resets to zero
+    /// after a successful update (because the round counter advances and all
+    /// previous approval keys belong to the old round), and counts each
+    /// admin at most once regardless of how many times they call
+    /// `update_trusted_contract` with the same proposal.
+    pub fn get_trusted_update_status(env: Env, proposal: Address) -> (u32, u32) {
+        let admins: Vec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::TrustedAdmins)
+            .unwrap_or_else(|| Vec::new(&env));
+        let threshold: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TrustedThreshold)
+            .unwrap_or(0u32);
+        let round = get_trusted_update_round(&env);
+
+        let mut approvals = 0u32;
+        for admin in admins.iter() {
+            if env
+                .storage()
+                .instance()
+                .has(&DataKey::TrustedUpdateApproval(TrustedUpdateApprovalKey {
+                    proposal: proposal.clone(),
+                    approver: admin,
+                    round,
+                }))
+            {
+                approvals += 1;
+            }
+        }
+
+        (approvals, threshold)
     }
 
     pub fn get_trusted_contract_address(env: Env) -> Address {
@@ -1499,6 +1678,9 @@ impl PetOwnershipContract {
     /// Callable by anyone once `now > signed_at + expiry_seconds`, so an
     /// abandoned adoption can never block the owner from re-listing the pet.
     /// Mirrors [`Self::reclaim_transfer`] for direct transfers.
+    ///
+    /// See [`AdoptionConfig`] for a full explanation of how `expiry_seconds`
+    /// and `waiting_period_days` interact, including a worked example (Issue #620).
     pub fn cancel_expired_adoption(env: Env, pet_id: u64) {
         let adoption: PendingAdoption = env
             .storage()
@@ -1741,19 +1923,57 @@ impl PetOwnershipContract {
     }
 
     /// Get paginated list of pet IDs owned by an address.
+    ///
     /// Issue #252: Pagination to prevent excessive gas consumption for large collections.
+    /// Issue #621: Indexed per-owner storage so a page read touches only the
+    /// needed slots rather than loading the entire owner vector first.
+    ///
+    /// **Storage layout (post-migration):** Each `add_pet_to_owner` call writes
+    /// the pet ID to `OwnerPetIndex((owner, slot))` where `slot` is a monotonic
+    /// counter stored in `OwnerPetCount(owner)`. Removals delete the slot entry
+    /// but do NOT decrement the counter, leaving a gap. `get_owner_pets` scans
+    /// only the slot window `[offset, offset + clamped_limit)`, skipping gaps,
+    /// and returns the found pet IDs in insertion order.
+    ///
+    /// **Legacy fallback:** Owners whose pets were created before the indexed
+    /// layout was introduced have an `OwnerPets` flat vector but no
+    /// `OwnerPetCount` entry. The function detects this case (count == 0 but
+    /// the flat vector is non-empty) and falls back to slicing that vector,
+    /// preserving the existing owner-list sequence.
     pub fn get_owner_pets(env: Env, owner: Address, offset: u64, limit: u32) -> Vec<u64> {
-        let all_pets = get_owner_pet_ids(&env, &owner);
-        let total = all_pets.len() as u64;
+        let count = get_owner_pet_index_count(&env, &owner);
 
-        if offset >= total || limit == 0 {
-            return Vec::new(&env);
+        // Legacy fallback: indexed storage not yet written for this owner.
+        if count == 0 {
+            let all_pets = get_owner_pet_ids(&env, &owner);
+            let total = all_pets.len() as u64;
+            if offset >= total || limit == 0 {
+                return Vec::new(&env);
+            }
+            let clamped_limit = limit.min(crate::MAX_PAGINATION_LIMIT);
+            let end = (offset + u64::from(clamped_limit)).min(total) as u32;
+            return all_pets.slice(offset as u32..end);
         }
 
-        let clamped_limit = limit.min(crate::MAX_PAGINATION_LIMIT);
-        let end = (offset + u64::from(clamped_limit)).min(total) as u32;
+        // Indexed path: iterate slots in [offset, min(offset+limit, count))
+        // and collect non-tombstoned entries.
+        if offset >= count || limit == 0 {
+            return Vec::new(&env);
+        }
+        let clamped_limit = limit.min(crate::MAX_PAGINATION_LIMIT) as u64;
+        let end_slot = (offset + clamped_limit).min(count);
 
-        all_pets.slice(offset as u32..end)
+        let mut result = Vec::new(&env);
+        for slot in offset..end_slot {
+            if let Some(pet_id) = env
+                .storage()
+                .persistent()
+                .get::<DataKey, u64>(&DataKey::OwnerPetIndex((owner.clone(), slot)))
+            {
+                result.push_back(pet_id);
+            }
+        }
+        result
     }
 
     /// Return paginated chain-of-custody log for `pet_id` in chronological order.
