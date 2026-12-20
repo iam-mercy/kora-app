@@ -357,9 +357,9 @@ pub enum ContractError {
     TransferDisputed = 35,
     /// Returned when a dispute is raised after the dispute window has elapsed.
     DisputeWindowElapsed = 36,
-    /// Returned when a function receives invalid input (e.g. zero pet_id,
-    /// empty rejection reason).
-    InvalidInput = 37,
+    /// Returned when an action is attempted on an adoption agreement that has
+    /// already passed its expiry boundary.
+    AdoptionExpired = 37,
 }
 
 /// ======================================================
@@ -611,6 +611,25 @@ fn get_adoption_admin(env: &Env) -> Address {
         .persistent()
         .get(&DataKey::Admin)
         .unwrap_or_else(|| panic_with_error!(env, ContractError::AdoptionConfigNotFound))
+}
+
+/// Returns the configured expiry window in seconds.
+/// Falls back to [`ADOPTION_EXPIRY_SECONDS`] when no config is set or when
+/// `config.expiry_seconds` is zero.
+fn adoption_expiry_seconds(env: &Env) -> u64 {
+    let config: AdoptionConfig = env
+        .storage()
+        .persistent()
+        .get(&DataKey::AdoptionConfig)
+        .unwrap_or(AdoptionConfig {
+            waiting_period_days: 0,
+            expiry_seconds: ADOPTION_EXPIRY_SECONDS,
+        });
+    if config.expiry_seconds == 0 {
+        ADOPTION_EXPIRY_SECONDS
+    } else {
+        config.expiry_seconds
+    }
 }
 
 /// ======================================================
@@ -976,6 +995,12 @@ impl PetOwnershipContract {
             panic_with_error!(&env, ContractError::AdoptionAlreadyCompleted);
         }
 
+        let now = env.ledger().timestamp();
+        let expiry_seconds = adoption_expiry_seconds(&env);
+        if now.saturating_sub(pending.signed_at) > expiry_seconds {
+            panic_with_error!(&env, ContractError::AdoptionExpired);
+        }
+
         if approver == pending.to {
             record.adopter_approved = true;
         } else if pending.organization.as_ref() == Some(&approver) {
@@ -1171,6 +1196,11 @@ impl PetOwnershipContract {
             panic_with_error!(&env, ContractError::WaitingPeriodNotElapsed);
         }
 
+        let expiry_seconds = adoption_expiry_seconds(&env);
+        if now.saturating_sub(pending.signed_at) > expiry_seconds {
+            panic_with_error!(&env, ContractError::AdoptionExpired);
+        }
+
         let mut record: AdoptionRecord = env
             .storage()
             .persistent()
@@ -1279,6 +1309,9 @@ impl PetOwnershipContract {
         if pending.organization.is_some() && !record.organization_approved {
             panic_with_error!(&env, ContractError::OrganizationApprovalRequired);
         }
+        if !record.adopter_approved {
+            panic_with_error!(&env, ContractError::AdopterApprovalRequired);
+        }
 
         let now = env.ledger().timestamp();
         let mut pet = get_pet(&env, pet_id);
@@ -1318,7 +1351,6 @@ impl PetOwnershipContract {
 
         record.state = AdoptionState::Waived;
         record.completed_at = Some(now);
-        record.adopter_approved = true;
         record.owner_approved = true;
         record.organization_approved =
             record.organization_approved || pending.organization.is_none();
@@ -1656,20 +1688,7 @@ impl PetOwnershipContract {
             .get(&DataKey::PendingAdoption(pet_id))
             .unwrap_or_else(|| panic_with_error!(env, ContractError::NoPendingAdoption));
 
-        let config: AdoptionConfig = env
-            .storage()
-            .persistent()
-            .get(&DataKey::AdoptionConfig)
-            .unwrap_or(AdoptionConfig {
-                waiting_period_days: 0,
-                expiry_seconds: ADOPTION_EXPIRY_SECONDS,
-            });
-
-        let expiry_seconds = if config.expiry_seconds == 0 {
-            ADOPTION_EXPIRY_SECONDS
-        } else {
-            config.expiry_seconds
-        };
+        let expiry_seconds = adoption_expiry_seconds(&env);
 
         let now = env.ledger().timestamp();
         if now.saturating_sub(adoption.signed_at) <= expiry_seconds {

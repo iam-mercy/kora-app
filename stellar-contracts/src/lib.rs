@@ -345,6 +345,7 @@ pub const MAX_ALLOWED_LINEAGE_DEPTH: u32 = 8;
 const MAX_LOG_ENTRIES: u32 = 1_000;
 const MAX_ACTIVE_SUBSCRIPTIONS_PER_ADDRESS: u32 = 10;
 const MAX_BATCH_ERROR_MESSAGES: usize = 128;
+const MAX_SUPPORTED_ERROR_LANGUAGES: u32 = 20;
 /// Maximum number of attachments allowed on a single medical record.
 ///
 /// Each attachment consumes a ledger entry, so an unbounded count would let an
@@ -1109,7 +1110,7 @@ pub struct PetFullProfileBatch {
     pub profile: PetProfile,
     pub owner: Address,
     pub active_consents: Vec<Consent>,
-    pub latest_medical_record_id: Option<u64>,
+    pub latest_medical_record: Option<MedicalRecord>,
 }
 
 /// Batch read structure for pet health summary
@@ -5634,6 +5635,18 @@ impl KoraContract {
             panic_with_error!(&env, ContractError::InputStringTooLong);
         }
 
+        let mut supported_langs: Vec<String> = env
+            .storage()
+            .instance()
+            .get(&ErrorRegistryKey::SupportedLanguages)
+            .unwrap_or_else(|| Vec::new(&env));
+
+        if !supported_langs.contains(&language)
+            && supported_langs.len() >= MAX_SUPPORTED_ERROR_LANGUAGES
+        {
+            panic_with_error!(&env, ContractError::TooManyItems);
+        }
+
         let msg_key = ErrorRegistryKey::ErrorMessage((error_code, language.clone()));
         let existed = env.storage().instance().has(&msg_key);
 
@@ -5649,12 +5662,6 @@ impl KoraContract {
         }
 
         // Add language to supported languages if not already present
-        let mut supported_langs: Vec<String> = env
-            .storage()
-            .instance()
-            .get(&ErrorRegistryKey::SupportedLanguages)
-            .unwrap_or_else(|| Vec::new(&env));
-
         if !supported_langs.contains(&language) {
             supported_langs.push_back(language.clone());
             env.storage()
@@ -5693,6 +5700,12 @@ impl KoraContract {
             panic_with_error!(&env, ContractError::InvalidInput);
         }
 
+        let mut supported_langs: Vec<String> = env
+            .storage()
+            .instance()
+            .get(&ErrorRegistryKey::SupportedLanguages)
+            .unwrap_or_else(|| Vec::new(&env));
+
         for msg in messages.iter() {
             // Validate inputs
             if msg.language.is_empty() || msg.language.len() > 10 {
@@ -5701,7 +5714,15 @@ impl KoraContract {
             if msg.message.is_empty() || msg.message.len() > 500 {
                 panic_with_error!(&env, ContractError::InputStringTooLong);
             }
+            if !supported_langs.contains(&msg.language) {
+                if supported_langs.len() >= MAX_SUPPORTED_ERROR_LANGUAGES {
+                    panic_with_error!(&env, ContractError::TooManyItems);
+                }
+                supported_langs.push_back(msg.language.clone());
+            }
+        }
 
+        for msg in messages.iter() {
             let msg_key = ErrorRegistryKey::ErrorMessage((msg.code, msg.language.clone()));
             let existed = env.storage().instance().has(&msg_key);
 
@@ -5715,21 +5736,11 @@ impl KoraContract {
                     .instance()
                     .set(&count_key, &prev_count.saturating_add(1));
             }
-
-            // Add language to supported languages if not already present
-            let mut supported_langs: Vec<String> = env
-                .storage()
-                .instance()
-                .get(&ErrorRegistryKey::SupportedLanguages)
-                .unwrap_or_else(|| Vec::new(&env));
-
-            if !supported_langs.contains(&msg.language) {
-                supported_langs.push_back(msg.language.clone());
-                env.storage()
-                    .instance()
-                    .set(&ErrorRegistryKey::SupportedLanguages, &supported_langs);
-            }
         }
+
+        env.storage()
+            .instance()
+            .set(&ErrorRegistryKey::SupportedLanguages, &supported_langs);
 
         env.events().publish(
             (Symbol::new(&env, "ErrorMessagesBatchSet"),),
@@ -6780,7 +6791,7 @@ impl KoraContract {
             .get(&MedicalKey::PetMedicalRecordCount(pet_id))
             .unwrap_or(0);
 
-        let mut latest_medical_record_id: Option<u64> = None;
+        let mut latest_medical_record: Option<MedicalRecord> = None;
         let mut latest_timestamp: u64 = 0;
 
         for i in 1..=record_count {
@@ -6792,9 +6803,9 @@ impl KoraContract {
                 if let Some(record) =
                     KoraContract::get_medical_record_raw(env.clone(), record_id)
                 {
-                    if record.date > latest_timestamp {
+                    if record.deleted_at.is_none() && record.date > latest_timestamp {
                         latest_timestamp = record.date;
-                        latest_medical_record_id = Some(record.id);
+                        latest_medical_record = Some(record);
                     }
                 }
             }
@@ -6804,7 +6815,7 @@ impl KoraContract {
             profile,
             owner,
             active_consents,
-            latest_medical_record_id,
+            latest_medical_record,
         })
     }
 
@@ -8874,6 +8885,13 @@ impl KoraContract {
             panic_with_error!(&env, ContractError::NotAnAdmin);
         }
 
+        if species.is_empty() || biomarker.is_empty() {
+            panic_with_error!(&env, ContractError::InvalidInput);
+        }
+        if species.len() > Self::MAX_STR_SHORT || biomarker.len() > Self::MAX_STR_SHORT {
+            panic_with_error!(&env, ContractError::InputStringTooLong);
+        }
+
         // Issue #275: reject inverted or degenerate ranges.
         if min >= max {
             panic_with_error!(&env, ContractError::InvalidInput);
@@ -8904,6 +8922,12 @@ impl KoraContract {
         caller.require_auth();
         if !Self::is_admin_address(&env, &caller) {
             panic_with_error!(&env, ContractError::NotAnAdmin);
+        }
+        if species.is_empty() || biomarker.is_empty() {
+            panic_with_error!(&env, ContractError::InvalidInput);
+        }
+        if species.len() > Self::MAX_STR_SHORT || biomarker.len() > Self::MAX_STR_SHORT {
+            panic_with_error!(&env, ContractError::InputStringTooLong);
         }
         env.storage().persistent().remove(
             &ReferenceRangeKey::SpeciesBiomarker((species, biomarker)),

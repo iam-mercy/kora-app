@@ -2043,6 +2043,20 @@ fn adoption_expiry_window_matches_default_config_example() {
     // Verify the worked example from the AdoptionConfig doc comment:
     // waiting_period_days=7 → earliest completion at 7*86400 s;
     // default expiry=30 days → earliest cleanup at 2592000 s.
+
+    let (env, owner, adopter, pet_id) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    let waiting_days = 7u32;
+    let waiting_secs = (waiting_days as u64) * 86_400;
+    let default_expiry_secs: u64 = 30 * 24 * 60 * 60; // ADOPTION_EXPIRY_SECONDS
+
+    client.create_pet(&pet_id, &owner);
+
+    // Set up a multisig admin so init_trusted_contract succeeds.
+    let admins = {
+
     let (env, owner, adopter, pet_id) = setup();
     let contract_id = env.register_contract(None, PetOwnershipContract);
     let client = PetOwnershipContractClient::new(&env, &contract_id);
@@ -2116,40 +2130,135 @@ fn long_waiting_period_expiry_interaction_documented() {
     let contract_id = env.register_contract(None, PetOwnershipContract);
     let client = PetOwnershipContractClient::new(&env, &contract_id);
 
-    let waiting_days = 45u32;
-    let waiting_secs = (waiting_days as u64) * 86_400;
-    let default_expiry_secs: u64 = 30 * 24 * 60 * 60;
-
-    // 45-day waiting is > 30-day expiry → cleanup window opens first.
-    assert!(
-        waiting_secs > default_expiry_secs,
-        "test fixture requires waiting period > expiry"
-    );
-
-    let admins = {
-        let mut v = soroban_sdk::Vec::new(&env);
-        v.push_back(owner.clone());
-        v
-    };
-    client.init_trusted_contract(&adopter, &admins, &1);
-    client.set_adoption_config(&waiting_days, &owner);
-
     client.create_pet(&pet_id, &owner);
-    env.ledger().with_mut(|l| l.timestamp = 0);
+    // No waiting period configured — expiry defaults to ADOPTION_EXPIRY_SECONDS.
     client.sign_adoption(&pet_id, &adopter, &None);
 
-    // Completion must fail before 45 days even though expiry has already passed.
+    // Advance past the expiry boundary.
     env.ledger().with_mut(|l| {
-        l.timestamp = default_expiry_secs + 1; // past expiry, before completion window
+        l.timestamp += ADOPTION_EXPIRY_SECONDS + 1;
     });
-    let complete_res = client.try_complete_adoption(&pet_id);
-    assert!(
-        complete_res.is_err(),
-        "completion must fail: waiting period not elapsed even though past expiry"
+
+    let result = client.try_approve_adoption(&pet_id, &adopter);
+    assert_eq!(
+        result,
+        Err(Ok(Error::from_contract_error(
+            ContractError::AdoptionExpired as u32,
+        )))
+    );
+    // Ownership must be unchanged.
+    assert_eq!(client.get_current_owner(&pet_id), owner);
+}
+
+#[test]
+fn approve_adoption_before_expiry_succeeds() {
+    use super::ADOPTION_EXPIRY_SECONDS;
+
+    let (env, owner, adopter, pet_id) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    client.create_pet(&pet_id, &owner);
+    client.sign_adoption(&pet_id, &adopter, &None);
+
+    // Advance to just before the boundary.
+    env.ledger().with_mut(|l| {
+        l.timestamp += ADOPTION_EXPIRY_SECONDS - 1;
+    });
+
+    // Should succeed.
+    client.approve_adoption(&pet_id, &adopter);
+    let record = client.get_adoption_record(&pet_id).unwrap();
+    assert!(record.adopter_approved);
+}
+
+#[test]
+fn complete_adoption_after_expiry_is_rejected() {
+    use super::ADOPTION_EXPIRY_SECONDS;
+
+    let (env, owner, adopter, pet_id) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    client.create_pet(&pet_id, &owner);
+    client.sign_adoption(&pet_id, &adopter, &None);
+    client.approve_adoption(&pet_id, &adopter);
+
+    // Advance past the expiry boundary.
+    env.ledger().with_mut(|l| {
+        l.timestamp += ADOPTION_EXPIRY_SECONDS + 1;
+    });
+
+    let result = client.try_complete_adoption(&pet_id);
+    assert_eq!(
+        result,
+        Err(Ok(Error::from_contract_error(
+            ContractError::AdoptionExpired as u32,
+        )))
+    );
+    assert_eq!(client.get_current_owner(&pet_id), owner);
+}
+
+// ============================================================================
+// Issue #616: waive_waiting_period must require prior adopter approval
+// ============================================================================
+
+#[test]
+fn waive_without_adopter_approval_is_rejected() {
+    let (env, owner, adopter, pet_id) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin.clone());
+    client.init_trusted_contract(&Address::generate(&env), &admins, &1);
+
+    client.create_pet(&pet_id, &owner);
+    client.sign_adoption(&pet_id, &adopter, &None);
+    // Adopter has NOT approved yet.
+
+    let result = client.try_waive_waiting_period(
+        &pet_id,
+        &admin,
+        &soroban_sdk::String::from_str(&env, "emergency"),
+    );
+    assert_eq!(
+        result,
+        Err(Ok(Error::from_contract_error(
+            ContractError::AdopterApprovalRequired as u32,
+        )))
+    );
+    // Ownership must be unchanged.
+    assert_eq!(client.get_current_owner(&pet_id), owner);
+}
+
+#[test]
+fn waive_after_adopter_approval_transfers_ownership() {
+    let (env, owner, adopter, pet_id) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin.clone());
+    client.init_trusted_contract(&Address::generate(&env), &admins, &1);
+
+    client.create_pet(&pet_id, &owner);
+    client.sign_adoption(&pet_id, &adopter, &None);
+    // Adopter approves first.
+    client.approve_adoption(&pet_id, &adopter);
+
+    client.waive_waiting_period(
+        &pet_id,
+        &admin,
+        &soroban_sdk::String::from_str(&env, "emergency waiver"),
     );
 
-    // Cleanup is available past expiry.
-    client.cancel_expired_adoption(&pet_id);
+    assert_eq!(client.get_current_owner(&pet_id), adopter);
+    let record = client.get_adoption_record(&pet_id).unwrap();
+    assert_eq!(record.state, AdoptionState::Waived);
+    assert!(record.adopter_approved);
 }
 
 // ======================================================
@@ -2252,4 +2361,47 @@ fn get_owner_pets_legacy_fallback_still_works() {
     // Offset past end → empty.
     let empty = client.get_owner_pets(&owner, &5u64, &2u32);
     assert_eq!(empty.len(), 0);
+}
+
+#[test]
+fn waiting_period_longer_than_expiry_blocks_completion_but_allows_cleanup() {
+    let (env, owner, adopter, pet_id) = setup();
+    let contract_id = env.register_contract(None, PetOwnershipContract);
+    let client = PetOwnershipContractClient::new(&env, &contract_id);
+
+    let waiting_days = 45u32;
+    let waiting_secs = (waiting_days as u64) * 86_400;
+    let default_expiry_secs: u64 = 30 * 24 * 60 * 60;
+
+    // 45-day waiting is > 30-day expiry → cleanup window opens first.
+    assert!(
+        waiting_secs > default_expiry_secs,
+        "test fixture requires waiting period > expiry"
+    );
+
+    let admins = {
+        let mut v = soroban_sdk::Vec::new(&env);
+        v.push_back(owner.clone());
+        v
+    };
+    client.init_trusted_contract(&adopter, &admins, &1);
+    client.set_adoption_config(&waiting_days, &owner);
+
+    client.create_pet(&pet_id, &owner);
+    env.ledger().with_mut(|l| l.timestamp = 0);
+    client.sign_adoption(&pet_id, &adopter, &None);
+
+    // Completion must fail before 45 days even though expiry has already passed.
+    env.ledger().with_mut(|l| {
+        l.timestamp = default_expiry_secs + 1; // past expiry, before completion window
+    });
+    let complete_res = client.try_complete_adoption(&pet_id);
+    assert!(
+        complete_res.is_err(),
+        "completion must fail: waiting period not elapsed even though past expiry"
+    );
+
+    // Cleanup is available past expiry.
+    client.cancel_expired_adoption(&pet_id);
+}
 }
