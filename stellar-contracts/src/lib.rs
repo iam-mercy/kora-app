@@ -1110,7 +1110,7 @@ pub struct PetFullProfileBatch {
     pub profile: PetProfile,
     pub owner: Address,
     pub active_consents: Vec<Consent>,
-    pub latest_medical_record_id: Option<u64>,
+    pub latest_medical_record: Option<MedicalRecord>,
 }
 
 /// Batch read structure for pet health summary
@@ -6791,7 +6791,7 @@ impl KoraContract {
             .get(&MedicalKey::PetMedicalRecordCount(pet_id))
             .unwrap_or(0);
 
-        let mut latest_medical_record_id: Option<u64> = None;
+        let mut latest_medical_record: Option<MedicalRecord> = None;
         let mut latest_timestamp: u64 = 0;
 
         for i in 1..=record_count {
@@ -6803,9 +6803,9 @@ impl KoraContract {
                 if let Some(record) =
                     KoraContract::get_medical_record_raw(env.clone(), record_id)
                 {
-                    if record.date > latest_timestamp {
+                    if record.deleted_at.is_none() && record.date > latest_timestamp {
                         latest_timestamp = record.date;
-                        latest_medical_record_id = Some(record.id);
+                        latest_medical_record = Some(record);
                     }
                 }
             }
@@ -6815,7 +6815,7 @@ impl KoraContract {
             profile,
             owner,
             active_consents,
-            latest_medical_record_id,
+            latest_medical_record,
         })
     }
 
