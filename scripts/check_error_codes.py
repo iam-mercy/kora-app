@@ -271,6 +271,8 @@ def check(
     """Return a list of human-readable problems; empty means the document is valid."""
     if sources is None:
         sources = SOURCES
+    if not sources:
+        return ["no contract sources provided"]
     if seed_source is None:
         seed_source = sources[0]
 
