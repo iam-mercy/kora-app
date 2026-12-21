@@ -90,6 +90,37 @@ def decode_rust_string(raw: str) -> str:
     return "".join(out)
 
 
+def _scan_rust_token(text: str, i: int) -> tuple[str, int]:
+    """Advance past one Rust comment, string/char literal, or single character."""
+    n = len(text)
+    if text.startswith("//", i):
+        j = text.find("\n", i)
+        return "comment", n if j < 0 else j
+    if text.startswith("/*", i):
+        j = text.find("*/", i + 2)
+        return "comment", n if j < 0 else j + 2
+    if text[i] == '"':
+        j = i + 1
+        while j < n and text[j] != '"':
+            j += 2 if text[j] == "\\" else 1
+        return "string", min(j + 1, n)
+    if text[i] == "'" and (cm := re.match(r"'(?:\\.[^']*|[^'\\])'", text[i:])):
+        return "char", i + cm.end()
+    return "other", i + 1
+
+
+def strip_comments(text: str) -> str:
+    """Replace Rust comments with spaces while preserving newlines and string literals."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        kind, next_i = _scan_rust_token(text, i)
+        segment = text[i:next_i]
+        out.append(re.sub(r"[^\n]", " ", segment) if kind == "comment" else segment)
+        i = next_i
+    return "".join(out)
+
+
 def function_body(text: str, name: str) -> tuple[int, str] | None:
     """Return (offset, body) of the balanced `{...}` body of `fn name`."""
     m = re.search(rf"\bfn\s+{re.escape(name)}\b", text)
@@ -100,28 +131,16 @@ def function_body(text: str, name: str) -> tuple[int, str] | None:
         return None
     start, depth, n = i, 0, len(text)
     while i < n:
-        c = text[i]
-        if text.startswith("//", i):
-            j = text.find("\n", i)
-            i = n if j < 0 else j
-            continue
-        if text.startswith("/*", i):
-            j = text.find("*/", i + 2)
-            i = n if j < 0 else j + 2
-            continue
-        if c == '"':
-            i += 1
-            while i < n and text[i] != '"':
-                i += 2 if text[i] == "\\" else 1
-        elif c == "'" and (cm := re.match(r"'(?:\\.[^']*|[^'\\])'", text[i:])):
-            i += cm.end() - 1
-        elif c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-            if depth == 0:
-                return start, text[start + 1 : i]
-        i += 1
+        kind, next_i = _scan_rust_token(text, i)
+        if kind == "other":
+            c = text[i]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    return start, text[start + 1 : i]
+        i = next_i
     return None
 
 
@@ -236,8 +255,9 @@ def seeded_messages(source: Path, problems: list[str]) -> dict[tuple[int, str], 
         problems.append(f"{source.name}: cannot find the body of {SEED_FN}")
         return {}
     offset, body = found
-    # Blank out comments so commented-out rows are ignored (keeps offsets stable).
-    body = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), body)
+    # Blank out comments outside string/char literals so commented-out rows are
+    # ignored while keeping offsets stable.
+    body = strip_comments(body)
     for m in RAW_SEED_RE.finditer(body):
         problems.append(
             f"{source.name}:{line_of(text, offset + 1 + m.start())}: raw string literals "
@@ -352,7 +372,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    problems = check(args.doc, args.sources)
+    try:
+        problems = check(args.doc, args.sources)
+    except OSError as err:
+        detail = f"{err.filename}: {err.strerror}" if err.filename and err.strerror else str(err)
+        print(f"error: {detail}", file=sys.stderr)
+        return 1
     if problems:
         for problem in problems:
             print(f"error: {problem}", file=sys.stderr)
