@@ -448,4 +448,31 @@ mod test_overflow {
 
         client.require_multisig_for_transfer(&pet_id, &new_owner);
     }
+
+    // --- PetBehaviorCount overflow (issue #611) ---
+
+    #[test]
+    #[should_panic]
+    fn test_pet_behavior_count_overflow_panics() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, KoraContract);
+        let client = KoraContractClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        let pet_id = register_pet(&client, &env, &owner);
+
+        env.as_contract(&contract_id, || {
+            env.storage()
+                .instance()
+                .set(&BehaviorKey::PetBehaviorCount(pet_id), &u64::MAX);
+        });
+
+        client.add_behavior_record(
+            &pet_id,
+            &owner,
+            &crate::BehaviorType::Training,
+            &5u32,
+            &String::from_str(&env, "Good behavior"),
+        );
+    }
 }

@@ -1,3 +1,5 @@
+import contextlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -107,6 +109,72 @@ class CheckTest(unittest.TestCase):
         self.assertIn('(1, "A")', body)
         self.assertNotIn("(9", body)
         self.assertIn('let s = "}";', body)
+
+    def test_comment_like_text_inside_quoted_seed_preserved(self):
+        src = seed_src(
+            '        (1, "See https://example.com /* keep */"),\n'
+            '        // (2, "commented out line")\n'
+            '        /* (3, "commented out block") */\n'
+            r'        (4, "escaped \" // still kept"),'
+        )
+        enum_src = src.replace("    A = 1,", "    A = 1,\n    D = 4,")
+        tables = (
+            "<!-- check-error-codes: enum=E file=lib.rs -->\n\n| Code | Variant |\n|--|--|\n"
+            "| 1 | `A` |\n| 4 | `D` |\n"
+        )
+        seeds = (
+            "| 1 | `en` | See https://example.com /* keep */ |\n"
+            "| 1 | `es` | See https://example.com /* keep */ |\n"
+            '| 4 | `en` | escaped " // still kept |\n'
+            '| 4 | `es` | escaped " // still kept |\n'
+        )
+        self.assertEqual(self.run_check(enum_src, doc_text(tables, seeds)), [])
+
+    def test_comment_stripping_preserves_error_line_offsets(self):
+        src = seed_src(
+            '        (1, "https://example.com"),\n'
+            '        /* multiline\n'
+            '           comment */\n'
+            r'        (1, "bad \q"),'
+        )
+        expected_line = next(
+            idx for idx, line in enumerate(src.splitlines(), 1) if r"\q" in line
+        )
+        problems = self.run_check(src, doc_text(seeds="| 1 | `en` | x |\n"))
+        self.assertTrue(
+            any(f"lib.rs:{expected_line}:" in p and "unsupported escape" in p for p in problems),
+            problems,
+        )
+
+    def test_cli_missing_doc_and_source_report_clean_errors(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            sp = d / "lib.rs"
+            dp = d / "doc.md"
+            sp.write_text(ENUM_SRC)
+            dp.write_text(doc_text())
+
+            missing_doc = d / "missing.md"
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = c.main(["--doc", str(missing_doc), "--source", str(sp)])
+            self.assertEqual(rc, 1)
+            self.assertIn(f"error: {missing_doc}:", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
+
+            missing_src = d / "missing.rs"
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = c.main(["--doc", str(dp), "--source", str(missing_src)])
+            self.assertEqual(rc, 1)
+            self.assertIn(f"error: {missing_src}:", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = c.main(["--doc", str(dp), "--source", str(sp)])
+            self.assertEqual(rc, 0)
+            self.assertIn("matches", out.getvalue())
 
 
 if __name__ == "__main__":

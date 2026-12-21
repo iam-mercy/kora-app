@@ -694,12 +694,230 @@ mod tests {
 
         let vet1 = soroban_sdk::Address::generate(&env);
         let vet2 = soroban_sdk::Address::generate(&env);
-        client.register_vet(&vet1, &str(&env, "Dr. One"), &str(&env, "LIC-001"), &str(&env, "General"));
-        client.register_vet(&vet2, &str(&env, "Dr. Two"), &str(&env, "LIC-002"), &str(&env, "Surgery"));
+        client.register_vet(
+            &vet1,
+            &str(&env, "Dr. One"),
+            &str(&env, "LIC-001"),
+            &str(&env, "General"),
+        );
+        client.register_vet(
+            &vet2,
+            &str(&env, "Dr. Two"),
+            &str(&env, "LIC-002"),
+            &str(&env, "Surgery"),
+        );
 
         // offset >> count — must not panic or attempt an out-of-bounds index.
         let vets = client.list_vets(&1000, &10);
         assert!(vets.is_empty());
     }
 
+    // ---- #568: walk two pages plus an empty final page ----
+
+    #[test]
+    fn test_list_vets_walk_two_pages_and_empty_final_page() {
+        let (env, _, _, client) = setup();
+
+        let vet1 = Address::generate(&env);
+        let vet2 = Address::generate(&env);
+        let vet3 = Address::generate(&env);
+
+        client.register_vet(
+            &vet1,
+            &str(&env, "Dr. One"),
+            &str(&env, "LIC-001"),
+            &str(&env, "General"),
+        );
+        client.register_vet(
+            &vet2,
+            &str(&env, "Dr. Two"),
+            &str(&env, "LIC-002"),
+            &str(&env, "Surgery"),
+        );
+        client.register_vet(
+            &vet3,
+            &str(&env, "Dr. Three"),
+            &str(&env, "LIC-003"),
+            &str(&env, "Dermatology"),
+        );
+        client.verify_vet(&vet2);
+
+        let page_1 = client.list_vets(&0, &2);
+        assert_eq!(page_1.len(), 2);
+        assert_eq!(page_1.get(0).unwrap().address, vet1);
+        assert!(!page_1.get(0).unwrap().verified);
+        assert_eq!(page_1.get(1).unwrap().address, vet2);
+        assert!(page_1.get(1).unwrap().verified);
+
+        let page_2 = client.list_vets(&2, &2);
+        assert_eq!(page_2.len(), 1);
+        assert_eq!(page_2.get(0).unwrap().address, vet3);
+        assert!(!page_2.get(0).unwrap().verified);
+
+        let page_3 = client.list_vets(&3, &2);
+        assert!(page_3.is_empty());
+    }
+
+    // ---- #570: directory position after a revoked license is reclaimed ----
+
+    #[test]
+    fn test_list_vets_directory_position_after_revoked_license_reclaimed() {
+        let (env, _, _, client) = setup();
+
+        let vet_a = Address::generate(&env);
+        let vet_mid = Address::generate(&env);
+        let vet_b = Address::generate(&env);
+        let reclaimed_license = str(&env, "LIC-RECLAIM-001");
+
+        client.register_vet(
+            &vet_a,
+            &str(&env, "Dr. A"),
+            &reclaimed_license,
+            &str(&env, "General"),
+        );
+        client.register_vet(
+            &vet_mid,
+            &str(&env, "Dr. Mid"),
+            &str(&env, "LIC-MID-001"),
+            &str(&env, "Surgery"),
+        );
+        client.verify_vet(&vet_a);
+
+        // Before revocation & reuse: walk two pages plus empty final page
+        let before_p1 = client.list_vets(&0, &1);
+        assert_eq!(before_p1.len(), 1);
+        assert_eq!(before_p1.get(0).unwrap().address, vet_a);
+        assert!(before_p1.get(0).unwrap().verified);
+
+        let before_p2 = client.list_vets(&1, &1);
+        assert_eq!(before_p2.len(), 1);
+        assert_eq!(before_p2.get(0).unwrap().address, vet_mid);
+        assert!(!before_p2.get(0).unwrap().verified);
+
+        let before_p3 = client.list_vets(&2, &1);
+        assert!(before_p3.is_empty());
+
+        // Revoke predecessor and reclaim the license with a new address
+        client.revoke_vet_license(&vet_a);
+        client.register_vet(
+            &vet_b,
+            &str(&env, "Dr. B"),
+            &reclaimed_license,
+            &str(&env, "General"),
+        );
+
+        // After reuse: predecessor stays at index 0 with verified == false, new address appears once at end
+        let after_p1 = client.list_vets(&0, &2);
+        assert_eq!(after_p1.len(), 2);
+        assert_eq!(after_p1.get(0).unwrap().address, vet_a);
+        assert!(!after_p1.get(0).unwrap().verified);
+        assert_eq!(after_p1.get(1).unwrap().address, vet_mid);
+        assert!(!after_p1.get(1).unwrap().verified);
+
+        let after_p2 = client.list_vets(&2, &2);
+        assert_eq!(after_p2.len(), 1);
+        assert_eq!(after_p2.get(0).unwrap().address, vet_b);
+        assert!(!after_p2.get(0).unwrap().verified);
+
+        let after_p3 = client.list_vets(&3, &2);
+        assert!(after_p3.is_empty());
+    }
+
+    // ---- #571: admin rotation transfers registry management authority ----
+
+    #[test]
+    fn test_transfer_admin_rotates_authority_and_emits_event() {
+        use soroban_sdk::{
+            testutils::{Events as _, MockAuth, MockAuthInvoke},
+            vec, IntoVal,
+        };
+
+        let env = Env::default();
+        let contract_id = env.register(VetRegistryContract, ());
+        let client = VetRegistryContractClient::new(&env, &contract_id);
+
+        let old_admin = Address::generate(&env);
+        let new_admin = Address::generate(&env);
+        let pending_vet = Address::generate(&env);
+
+        // Initialize with explicit auth restricted to init
+        env.mock_auths(&[MockAuth {
+            address: &old_admin,
+            invoke: &MockAuthInvoke {
+                contract: &contract_id,
+                fn_name: "init",
+                args: (&old_admin,).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        client.init(&old_admin);
+
+        // Register a pending vet with explicit auth restricted to register_vet
+        let name = str(&env, "Dr. Pending");
+        let license = str(&env, "LIC-PEND-001");
+        let spec = str(&env, "General");
+        env.mock_auths(&[MockAuth {
+            address: &pending_vet,
+            invoke: &MockAuthInvoke {
+                contract: &contract_id,
+                fn_name: "register_vet",
+                args: (&pending_vet, &name, &license, &spec).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        client.register_vet(&pending_vet, &name, &license, &spec);
+        assert!(!client.is_verified_vet(&pending_vet));
+
+        // Rotate admin with explicit auth restricted to old_admin calling transfer_admin
+        env.mock_auths(&[MockAuth {
+            address: &old_admin,
+            invoke: &MockAuthInvoke {
+                contract: &contract_id,
+                fn_name: "transfer_admin",
+                args: (&new_admin,).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        client.transfer_admin(&new_admin);
+
+        // Verify emitted adm_xfer event matches (old_admin, new_admin)
+        let events = env.events().all().filter_by_contract(&contract_id);
+        assert_eq!(
+            events,
+            vec![
+                &env,
+                (
+                    contract_id.clone(),
+                    vec![&env, EVT_ADMIN_TRANSFERRED.into_val(&env)],
+                    (old_admin.clone(), new_admin.clone()).into_val(&env),
+                ),
+            ]
+        );
+
+        // Old admin can no longer authorize verify_vet
+        env.mock_auths(&[MockAuth {
+            address: &old_admin,
+            invoke: &MockAuthInvoke {
+                contract: &contract_id,
+                fn_name: "verify_vet",
+                args: (&pending_vet,).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        assert!(client.try_verify_vet(&pending_vet).is_err());
+        assert!(!client.is_verified_vet(&pending_vet));
+
+        // New admin can authorize verify_vet and complete verification
+        env.mock_auths(&[MockAuth {
+            address: &new_admin,
+            invoke: &MockAuthInvoke {
+                contract: &contract_id,
+                fn_name: "verify_vet",
+                args: (&pending_vet,).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        client.verify_vet(&pending_vet);
+        assert!(client.is_verified_vet(&pending_vet));
+    }
 }

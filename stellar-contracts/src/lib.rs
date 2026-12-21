@@ -345,6 +345,7 @@ pub const MAX_ALLOWED_LINEAGE_DEPTH: u32 = 8;
 const MAX_LOG_ENTRIES: u32 = 1_000;
 const MAX_ACTIVE_SUBSCRIPTIONS_PER_ADDRESS: u32 = 10;
 const MAX_BATCH_ERROR_MESSAGES: usize = 128;
+const MAX_SUPPORTED_ERROR_LANGUAGES: u32 = 20;
 /// Maximum number of attachments allowed on a single medical record.
 ///
 /// Each attachment consumes a ledger entry, so an unbounded count would let an
@@ -392,6 +393,20 @@ const MAX_INSURANCE_POLICY_ID_LEN: u32 = 64;
 const MAX_INSURANCE_PROVIDER_LEN: u32 = 100;
 /// Maximum byte length of an insurance coverage type string. (Issue #459)
 const MAX_INSURANCE_COVERAGE_TYPE_LEN: u32 = 50;
+
+/// Fallback base premium used by [`KoraContract::get_premium_estimate`] when
+/// no policy has been registered for the pet. Callers should treat an estimate
+/// built on this value as a rough floor, not a quote derived from real policy
+/// data.
+pub const ESTIMATE_FALLBACK_PREMIUM: u64 = 1_000;
+
+/// Multiplier applied to the base premium for [`PremiumTier::Standard`]
+/// estimates. The result is saturated at [`u64::MAX`].
+const ESTIMATE_STANDARD_MULTIPLIER: u64 = 2;
+
+/// Multiplier applied to the base premium for [`PremiumTier::Premium`]
+/// estimates. The result is saturated at [`u64::MAX`].
+const ESTIMATE_PREMIUM_MULTIPLIER: u64 = 3;
 
 /// Maximum allowed drift, in seconds, between a caller-supplied feeding
 /// timestamp and the current ledger time. A small allowance (5 minutes)
@@ -653,8 +668,9 @@ pub struct GroomerProfile {
     /// Set by admin via `verify_groomer`. Registration alone does not grant
     /// this — new profiles start unverified. (Issue #65)
     pub verified: bool,
-    pub aggregate_rating: u32, // Average rating multiplied by 100 for precision
+    pub aggregate_rating: u32, // Average rating multiplied by 100 for precision (derived: total_score / review_count)
     pub review_count: u64,
+    pub total_score: u64, // Running sum of raw scores × 100; used to recompute aggregate_rating without precision loss (#603)
 }
 
 #[contracttype]
@@ -1094,7 +1110,7 @@ pub struct PetFullProfileBatch {
     pub profile: PetProfile,
     pub owner: Address,
     pub active_consents: Vec<Consent>,
-    pub latest_medical_record_id: Option<u64>,
+    pub latest_medical_record: Option<MedicalRecord>,
 }
 
 /// Batch read structure for pet health summary
@@ -3509,11 +3525,11 @@ impl KoraContract {
     pub fn get_premium_estimate(env: Env, pet_id: u64, tier: PremiumTier) -> u64 {
         let base = Self::get_pet_insurance(env, pet_id)
             .map(|policy| policy.premium)
-            .unwrap_or(1000);
+            .unwrap_or(ESTIMATE_FALLBACK_PREMIUM);
         match tier {
             PremiumTier::Basic => base,
-            PremiumTier::Standard => base.saturating_mul(2),
-            PremiumTier::Premium => base.saturating_mul(3),
+            PremiumTier::Standard => base.saturating_mul(ESTIMATE_STANDARD_MULTIPLIER),
+            PremiumTier::Premium => base.saturating_mul(ESTIMATE_PREMIUM_MULTIPLIER),
         }
     }
 
@@ -5619,6 +5635,18 @@ impl KoraContract {
             panic_with_error!(&env, ContractError::InputStringTooLong);
         }
 
+        let mut supported_langs: Vec<String> = env
+            .storage()
+            .instance()
+            .get(&ErrorRegistryKey::SupportedLanguages)
+            .unwrap_or_else(|| Vec::new(&env));
+
+        if !supported_langs.contains(&language)
+            && supported_langs.len() >= MAX_SUPPORTED_ERROR_LANGUAGES
+        {
+            panic_with_error!(&env, ContractError::TooManyItems);
+        }
+
         let msg_key = ErrorRegistryKey::ErrorMessage((error_code, language.clone()));
         let existed = env.storage().instance().has(&msg_key);
 
@@ -5634,12 +5662,6 @@ impl KoraContract {
         }
 
         // Add language to supported languages if not already present
-        let mut supported_langs: Vec<String> = env
-            .storage()
-            .instance()
-            .get(&ErrorRegistryKey::SupportedLanguages)
-            .unwrap_or_else(|| Vec::new(&env));
-
         if !supported_langs.contains(&language) {
             supported_langs.push_back(language.clone());
             env.storage()
@@ -5678,6 +5700,12 @@ impl KoraContract {
             panic_with_error!(&env, ContractError::InvalidInput);
         }
 
+        let mut supported_langs: Vec<String> = env
+            .storage()
+            .instance()
+            .get(&ErrorRegistryKey::SupportedLanguages)
+            .unwrap_or_else(|| Vec::new(&env));
+
         for msg in messages.iter() {
             // Validate inputs
             if msg.language.is_empty() || msg.language.len() > 10 {
@@ -5686,7 +5714,15 @@ impl KoraContract {
             if msg.message.is_empty() || msg.message.len() > 500 {
                 panic_with_error!(&env, ContractError::InputStringTooLong);
             }
+            if !supported_langs.contains(&msg.language) {
+                if supported_langs.len() >= MAX_SUPPORTED_ERROR_LANGUAGES {
+                    panic_with_error!(&env, ContractError::TooManyItems);
+                }
+                supported_langs.push_back(msg.language.clone());
+            }
+        }
 
+        for msg in messages.iter() {
             let msg_key = ErrorRegistryKey::ErrorMessage((msg.code, msg.language.clone()));
             let existed = env.storage().instance().has(&msg_key);
 
@@ -5700,21 +5736,11 @@ impl KoraContract {
                     .instance()
                     .set(&count_key, &prev_count.saturating_add(1));
             }
-
-            // Add language to supported languages if not already present
-            let mut supported_langs: Vec<String> = env
-                .storage()
-                .instance()
-                .get(&ErrorRegistryKey::SupportedLanguages)
-                .unwrap_or_else(|| Vec::new(&env));
-
-            if !supported_langs.contains(&msg.language) {
-                supported_langs.push_back(msg.language.clone());
-                env.storage()
-                    .instance()
-                    .set(&ErrorRegistryKey::SupportedLanguages, &supported_langs);
-            }
         }
+
+        env.storage()
+            .instance()
+            .set(&ErrorRegistryKey::SupportedLanguages, &supported_langs);
 
         env.events().publish(
             (Symbol::new(&env, "ErrorMessagesBatchSet"),),
@@ -5869,19 +5895,19 @@ impl KoraContract {
 
         Self::increment_pet_storage(&env, pet_id);
 
-        let record_id: u64 = env
-            .storage()
-            .instance()
-            .get(&BehaviorKey::BehaviorRecordCount)
-            .unwrap_or(0u64)
-            .saturating_add(1);
+        let record_id: u64 = safe_increment(
+            env.storage()
+                .instance()
+                .get(&BehaviorKey::BehaviorRecordCount)
+                .unwrap_or(0u64),
+        );
 
-        let pet_index: u64 = env
-            .storage()
-            .instance()
-            .get(&BehaviorKey::PetBehaviorCount(pet_id))
-            .unwrap_or(0u64)
-            .saturating_add(1);
+        let pet_index: u64 = safe_increment(
+            env.storage()
+                .instance()
+                .get(&BehaviorKey::PetBehaviorCount(pet_id))
+                .unwrap_or(0u64),
+        );
 
         let now = env.ledger().timestamp();
         let record = BehaviorRecord {
@@ -6765,7 +6791,7 @@ impl KoraContract {
             .get(&MedicalKey::PetMedicalRecordCount(pet_id))
             .unwrap_or(0);
 
-        let mut latest_medical_record_id: Option<u64> = None;
+        let mut latest_medical_record: Option<MedicalRecord> = None;
         let mut latest_timestamp: u64 = 0;
 
         for i in 1..=record_count {
@@ -6777,9 +6803,9 @@ impl KoraContract {
                 if let Some(record) =
                     KoraContract::get_medical_record_raw(env.clone(), record_id)
                 {
-                    if record.date > latest_timestamp {
+                    if record.deleted_at.is_none() && record.date > latest_timestamp {
                         latest_timestamp = record.date;
-                        latest_medical_record_id = Some(record.id);
+                        latest_medical_record = Some(record);
                     }
                 }
             }
@@ -6789,7 +6815,7 @@ impl KoraContract {
             profile,
             owner,
             active_consents,
-            latest_medical_record_id,
+            latest_medical_record,
         })
     }
 
@@ -7176,6 +7202,23 @@ impl KoraContract {
         pet.active = true;
         let timestamp = env.ledger().timestamp();
         pet.updated_at = timestamp;
+
+        // #602: mirror the counter update and statistics point that activate_pet
+        // records; archiving already decrements both projections.
+        let active_count: u64 = env
+            .storage()
+            .instance()
+            .get(&StatsKey::ActivePetsCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&StatsKey::ActivePetsCount, &safe_increment(active_count));
+        Self::record_stat_point(
+            &env,
+            String::from_str(&env, "ActivePetsCount"),
+            safe_increment(active_count),
+        );
+
         Self::store_pet(&env, pet_id, &pet);
 
         // Issue #263: Emit structured event
@@ -8845,6 +8888,13 @@ impl KoraContract {
             panic_with_error!(&env, ContractError::NotAnAdmin);
         }
 
+        if species.is_empty() || biomarker.is_empty() {
+            panic_with_error!(&env, ContractError::InvalidInput);
+        }
+        if species.len() > Self::MAX_STR_SHORT || biomarker.len() > Self::MAX_STR_SHORT {
+            panic_with_error!(&env, ContractError::InputStringTooLong);
+        }
+
         // Issue #275: reject inverted or degenerate ranges.
         if min >= max {
             panic_with_error!(&env, ContractError::InvalidInput);
@@ -8875,6 +8925,12 @@ impl KoraContract {
         caller.require_auth();
         if !Self::is_admin_address(&env, &caller) {
             panic_with_error!(&env, ContractError::NotAnAdmin);
+        }
+        if species.is_empty() || biomarker.is_empty() {
+            panic_with_error!(&env, ContractError::InvalidInput);
+        }
+        if species.len() > Self::MAX_STR_SHORT || biomarker.len() > Self::MAX_STR_SHORT {
+            panic_with_error!(&env, ContractError::InputStringTooLong);
         }
         env.storage().persistent().remove(
             &ReferenceRangeKey::SpeciesBiomarker((species, biomarker)),
@@ -13350,6 +13406,7 @@ impl KoraContract {
             verified: false,
             aggregate_rating: 0,
             review_count: 0,
+            total_score: 0,
         };
 
         env.storage()
@@ -13439,11 +13496,14 @@ impl KoraContract {
                 .instance()
                 .get::<GroomingKey, GroomerProfile>(&GroomingKey::Groomer(groomer_address.clone()))
             {
-                let old_rating = profile.aggregate_rating as u64;
                 let count = profile.review_count;
-                let new_avg = ((old_rating * count) + (score as u64 * 100)) / (count + 1);
+                // #603: accumulate the exact sum instead of back-multiplying a
+                // truncated average, so precision is never lost across updates.
+                let new_total = profile.total_score.saturating_add(score as u64 * 100);
+                let new_avg = new_total / (count + 1);
                 profile.aggregate_rating = new_avg as u32;
                 profile.review_count = count + 1;
+                profile.total_score = new_total;
                 env.storage()
                     .instance()
                     .set(&GroomingKey::Groomer(groomer_address.clone()), &profile);
@@ -14457,7 +14517,10 @@ impl KoraContract {
                     .instance()
                     .get::<ActivityKey, u64>(&idem_key)
                     .map(|submitted_at| now >= submitted_at.saturating_add(window))
-                    .unwrap_or(false);
+                    // A missing timestamp means the data entry was removed
+                    // while the index entry was not (dangling reference).
+                    // Treat it as expired so the index slot is reclaimed.
+                    .unwrap_or(true);
                 if expired {
                     env.storage().instance().remove(&idem_key);
                     purged = purged.saturating_add(1);
