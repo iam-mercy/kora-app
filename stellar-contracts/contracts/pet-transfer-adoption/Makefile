@@ -13,4 +13,4 @@ fmt:
 	cargo fmt --all
 
 clean:
-	cargo clean
+	cargo clean --package pet-transfer-adoption

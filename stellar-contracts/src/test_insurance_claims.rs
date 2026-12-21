@@ -394,3 +394,72 @@ fn test_get_claims_by_status_empty() {
     let approved = client.get_claims_by_status(&pet_id, &InsuranceClaimStatus::Approved);
     assert_eq!(approved.len(), 0);
 }
+
+#[test]
+fn test_lifetime_claim_count_stable_across_status_updates_and_isolated_between_pets() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register_contract(None, KoraContract);
+    let client = KoraContractClient::new(&env, &contract_id);
+
+    let pet_a = setup_pet_with_claims(&env, &client);
+    let pet_b = setup_pet_with_claims(&env, &client);
+
+    // Interleaved claim submissions across two pets
+    let a1 = client
+        .submit_insurance_claim(&pet_a, &250, &String::from_str(&env, "Checkup A1"))
+        .unwrap();
+    assert_eq!(client.get_insurance_claim_count(&pet_a), 1);
+    assert_eq!(client.get_insurance_claim_count(&pet_b), 0);
+
+    let b1 = client
+        .submit_insurance_claim(&pet_b, &300, &String::from_str(&env, "Checkup B1"))
+        .unwrap();
+    assert_eq!(client.get_insurance_claim_count(&pet_a), 1);
+    assert_eq!(client.get_insurance_claim_count(&pet_b), 1);
+
+    let a2 = client
+        .submit_insurance_claim(&pet_a, &450, &String::from_str(&env, "X-ray A2"))
+        .unwrap();
+    assert_eq!(client.get_insurance_claim_count(&pet_a), 2);
+    assert_eq!(client.get_insurance_claim_count(&pet_b), 1);
+
+    let _b2 = client
+        .submit_insurance_claim(&pet_b, &600, &String::from_str(&env, "Dental B2"))
+        .unwrap();
+    assert_eq!(client.get_insurance_claim_count(&pet_a), 2);
+    assert_eq!(client.get_insurance_claim_count(&pet_b), 2);
+
+    let a3 = client
+        .submit_insurance_claim(&pet_a, &900, &String::from_str(&env, "Surgery A3"))
+        .unwrap();
+    assert_eq!(client.get_insurance_claim_count(&pet_a), 3);
+    assert_eq!(client.get_insurance_claim_count(&pet_b), 2);
+
+    // Status transitions on pet_a must leave both counts intact
+    assert!(client.update_insurance_claim_status(&a1, &InsuranceClaimStatus::Approved));
+    assert_eq!(client.get_insurance_claim_count(&pet_a), 3);
+    assert_eq!(client.get_insurance_claim_count(&pet_b), 2);
+
+    assert!(client.update_insurance_claim_status(&a1, &InsuranceClaimStatus::Paid));
+    assert_eq!(client.get_insurance_claim_count(&pet_a), 3);
+    assert_eq!(client.get_insurance_claim_count(&pet_b), 2);
+
+    assert!(client.update_insurance_claim_status(&a2, &InsuranceClaimStatus::Rejected));
+    assert_eq!(client.get_insurance_claim_count(&pet_a), 3);
+    assert_eq!(client.get_insurance_claim_count(&pet_b), 2);
+
+    assert!(client.update_insurance_claim_status(&a3, &InsuranceClaimStatus::Cancelled));
+    assert_eq!(client.get_insurance_claim_count(&pet_a), 3);
+    assert_eq!(client.get_insurance_claim_count(&pet_b), 2);
+
+    // Status transition on pet_b must also leave both counts intact
+    assert!(client.update_insurance_claim_status(&b1, &InsuranceClaimStatus::Approved));
+    assert_eq!(client.get_insurance_claim_count(&pet_a), 3);
+    assert_eq!(client.get_insurance_claim_count(&pet_b), 2);
+
+    // Subsequent claim on pet_b increments only pet_b
+    client.submit_insurance_claim(&pet_b, &150, &String::from_str(&env, "Followup B3"));
+    assert_eq!(client.get_insurance_claim_count(&pet_a), 3);
+    assert_eq!(client.get_insurance_claim_count(&pet_b), 3);
+}

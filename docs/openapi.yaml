@@ -47,6 +47,7 @@ paths:
 
   /2fa/enable:
     post:
+      operationId: enable2fa
       tags: [2FA Setup]
       summary: Enable 2FA for a user
       description: |
@@ -81,6 +82,7 @@ paths:
 
   /2fa/disable:
     post:
+      operationId: disable2fa
       tags: [2FA Setup]
       summary: Disable 2FA for a user
       description: Disables 2FA and clears all stored secrets. Requires current TOTP token to confirm intent.
@@ -110,6 +112,7 @@ paths:
 
   /2fa/verify:
     post:
+      operationId: verify2fa
       tags: [2FA Verification]
       summary: Verify a TOTP token
       description: |
@@ -147,6 +150,7 @@ paths:
 
   /2fa/login:
     post:
+      operationId: loginWith2fa
       tags: [2FA Verification]
       summary: Complete login with 2FA
       description: |
@@ -184,6 +188,7 @@ paths:
 
   /2fa/recover:
     post:
+      operationId: recoverWith2fa
       tags: [Recovery]
       summary: Recover access with a backup code
       description: |
@@ -217,6 +222,7 @@ paths:
 
   /2fa/recovery-log:
     get:
+      operationId: listRecoveryLog
       tags: [Recovery]
       summary: List backup-code usage log (paginated)
       description: Returns a paginated list of backup-code recovery events for audit purposes.
@@ -237,6 +243,7 @@ paths:
 
   /2fa/audit-log/{user_id}:
     get:
+      operationId: getAuditLog
       tags: [Recovery]
       summary: Get 2FA audit log for a user
       description: Returns paginated 2FA audit events (enable, disable, verify, recover) for the given user.
@@ -266,6 +273,7 @@ paths:
 
   /admin/quota:
     post:
+      operationId: setUserQuota
       tags: [Admin]
       summary: Set per-user storage quota
       description: Override the default storage quota for a specific user. Admin-only.
@@ -293,6 +301,7 @@ paths:
 
   /admin/quota/unlimited:
     post:
+      operationId: grantUnlimitedQuota
       tags: [Admin]
       summary: Grant unlimited quota to a user
       description: Removes the quota cap for a user. Admin-only.
@@ -318,6 +327,7 @@ paths:
 
   /admin/canary:
     post:
+      operationId: createCanaryUser
       tags: [Admin]
       summary: Create a canary user for anomaly detection
       description: Marks a user as a canary so anomalous activity triggers alerts. Admin-only.
@@ -345,6 +355,7 @@ paths:
 
   /admin/flagged:
     get:
+      operationId: listFlaggedSubmissions
       tags: [Admin]
       summary: List all flagged score submissions
       description: Returns all submissions flagged for manual review. Admin-only.
@@ -366,6 +377,7 @@ paths:
 
   /admin/flagged/{user_id}:
     get:
+      operationId: listFlaggedSubmissionsByUser
       tags: [Admin]
       summary: List flagged score submissions for a user
       security:
@@ -392,6 +404,7 @@ paths:
 
   /admin/users/{user_id}/2fa-summary:
     get:
+      operationId: get2faSummary
       tags: [Admin]
       summary: Get 2FA summary for a user
       description: |
@@ -428,6 +441,7 @@ paths:
 
   /tenant/provision:
     post:
+      operationId: provisionTenant
       tags: [Tenant]
       summary: Provision a new tenant
       description: Creates a new tenant namespace with its own isolated 2FA store. Admin-only.
@@ -463,19 +477,45 @@ paths:
 
   /ws/leaderboard:
     get:
+      operationId: subscribeLeaderboard
       tags: [Leaderboard]
       summary: WebSocket leaderboard feed
       description: |
-        Upgrades the connection to WebSocket. The server streams leaderboard
-        update messages as JSON whenever the top-N rankings change.
+        Upgrades the connection to WebSocket. After the upgrade the server pushes
+        `LeaderboardUpdate` frames whenever the top-N rankings change. The client
+        may send `PingFrame` messages to keep the connection alive; the server
+        replies with a `PongFrame`.
+
+        **Server-to-client frames**
+
+        | `type` | Trigger | Payload |
+        |--------|---------|---------|
+        | `leaderboard_update` | Top-N rankings change | `LeaderboardUpdate` |
+        | `pong` | Reply to a client ping | `PongFrame` |
+
+        **Client-to-server frames**
+
+        | `type` | Purpose | Payload |
+        |--------|---------|---------|
+        | `ping` | Keep-alive | `PingFrame` |
       responses:
         '101':
           description: Switching Protocols (WebSocket upgrade)
         '400':
           description: Not a WebSocket upgrade request
+      x-websocket-messages:
+        serverToClient:
+          leaderboard_update:
+            $ref: '#/components/schemas/LeaderboardUpdate'
+          pong:
+            $ref: '#/components/schemas/PongFrame'
+        clientToServer:
+          ping:
+            $ref: '#/components/schemas/PingFrame'
 
   /pets/{petId}/medical-records:
     get:
+      operationId: getPetMedicalRecords
       tags: [Medical Records]
       summary: Retrieve a pet's medical records
       description: |
@@ -518,6 +558,7 @@ paths:
 
   /health:
     get:
+      operationId: healthCheck
       summary: Health check
       description: Returns 200 if the service is healthy. No authentication required.
       responses:
@@ -526,11 +567,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  status:
-                    type: string
-                    example: ok
+                $ref: '#/components/schemas/HealthResponse'
 
 # ─── Components ───────────────────────────────────────────────────────────────
 
@@ -839,6 +876,7 @@ components:
 
     RecoveryLogPage:
       type: object
+      required: [entries, total, page, page_size]
       properties:
         entries:
           type: array
@@ -853,6 +891,7 @@ components:
 
     RecoveryLogEntry:
       type: object
+      required: [user_id, used_at, code_index]
       properties:
         user_id:
           type: string
@@ -865,6 +904,7 @@ components:
 
     AuditLogPage:
       type: object
+      required: [entries, total, page, page_size]
       properties:
         entries:
           type: array
@@ -874,9 +914,12 @@ components:
           type: integer
         page:
           type: integer
+        page_size:
+          type: integer
 
     AuditLogEntry:
       type: object
+      required: [event, timestamp]
       properties:
         event:
           type: string
@@ -988,3 +1031,77 @@ components:
         provisioned_at:
           type: string
           format: date-time
+
+    # ── WebSocket frames ────────────────────────────────────────────────────────
+
+    LeaderboardEntry:
+      type: object
+      required: [rank, user_id, score]
+      properties:
+        rank:
+          type: integer
+          description: 1-based position in the leaderboard
+          example: 1
+        user_id:
+          type: string
+          description: Identifier of the ranked user
+          example: user_abc123
+        score:
+          type: number
+          format: double
+          description: Numeric score at the time of the update
+          example: 9450.5
+        display_name:
+          type: string
+          description: Optional display name for the user
+          example: Alice
+
+    LeaderboardUpdate:
+      type: object
+      required: [type, rankings, updated_at]
+      properties:
+        type:
+          type: string
+          enum: [leaderboard_update]
+          description: Discriminator identifying the frame type
+        rankings:
+          type: array
+          description: Ordered list of the top-N entries at the time of the update
+          items:
+            $ref: '#/components/schemas/LeaderboardEntry'
+        updated_at:
+          type: string
+          format: date-time
+          description: Server timestamp when the rankings snapshot was taken
+          example: "2024-06-01T12:00:00Z"
+
+    PingFrame:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [ping]
+          description: Keep-alive ping sent by the client
+
+    PongFrame:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [pong]
+          description: Server reply to a client ping
+
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+          description: >
+            Liveness indicator. The only value returned on a healthy response is
+            `ok`. Clients may treat any other value, or the absence of this
+            field, as an unhealthy signal.
+          example: ok
