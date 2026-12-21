@@ -1397,5 +1397,29 @@ describe("KoraRegistry", function () {
       expect(recordsB[0].diagnosis).to.equal("B-fixed");
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // Issue #580 — registerPet birthday format convention vs on-chain acceptance
+  // ---------------------------------------------------------------------------
+  describe("#580 — registerPet birthday string acceptance", function () {
+    it("accepts a documented YYYY-MM-DD calendar date", async function () {
+      await expect(
+        registry.connect(owner).registerPet("Rex", "Dog", "Labrador", "2020-01-01")
+      ).to.not.be.reverted;
+
+      const pet = await registry.pets(1);
+      expect(pet.birthday).to.equal("2020-01-01");
+    });
+
+    it("accepts a non-calendar-date string within MAX_SHORT_LEN (64 bytes)", async function () {
+      const altBirthday = "approx. Spring 2021";
+      await expect(
+        registry.connect(owner).registerPet("Milo", "Cat", "Tabby", altBirthday)
+      ).to.not.be.reverted;
+
+      const pet = await registry.pets(1);
+      expect(pet.birthday).to.equal(altBirthday);
+    });
+  });
 });
 

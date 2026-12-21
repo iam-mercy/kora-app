@@ -38,7 +38,7 @@ shell or `.env`):
 | `PET_NAME`         | no       | `Rex`        | Must be non-empty (not whitespace) |
 | `PET_SPECIES`      | no       | `Dog`        | Must be non-empty (not whitespace) |
 | `PET_BREED`        | no       | `Labrador`   | Must be non-empty (not whitespace) |
-| `PET_BIRTHDAY`     | no       | `2020-01-01` | Must be non-empty (not whitespace) |
+| `PET_BIRTHDAY`     | no       | `2020-01-01` | Script requires non-empty (not whitespace); client convention is `YYYY-MM-DD`. On-chain contract accepts any UTF-8 string `<= 64` bytes (`MAX_SHORT_LEN`). |
 
 Complete example:
 
@@ -47,6 +47,11 @@ CONTRACT_ADDRESS=0xDeployedAddress \
 PET_NAME=Rex PET_SPECIES=Dog PET_BREED=Labrador PET_BIRTHDAY=2020-01-01 \
 npx hardhat run scripts/register-pet.js --network alfajores
 ```
+
+#### Birthday field convention vs. on-chain validation
+
+- **Client-side convention:** Callers and `scripts/register-pet.js` use `YYYY-MM-DD` (ISO 8601 calendar date, e.g. `2020-01-01`), and `scripts/register-pet.js` rejects empty or whitespace-only values.
+- **On-chain contract validation:** `KoraRegistry.registerPet` stores `birthday` as a bounded `string` and only enforces `bytes(birthday).length <= MAX_SHORT_LEN` (64 bytes). It does not parse or validate calendar dates on-chain, so any string up to 64 bytes (including non-date descriptors or an empty string when called directly on-chain) is accepted.
 
 ## Running tests
 
@@ -108,6 +113,28 @@ npx hardhat run scripts/deploy.js --network alfajores
 
 # Celo mainnet
 npx hardhat run scripts/deploy.js --network celo
+```
+
+#### Deployment history, ordering, and recovery
+
+`scripts/deploy.js` records every deployment in two steps:
+
+1. **Immutable history record:** Writes `deployments/<network>/<safeTs>-<address>.json` using an exclusive same-directory atomic create-if-absent operation (`safeTs` replaces `:` and `.` in the ISO-8601 UTC timestamp with `-`).
+2. **`latest` pointer:** Atomically replaces `deployments/<network>.json` with the same deployment artifact.
+
+**Enumeration & ordering contract:**
+
+- Readers should list only complete `.json` files in `deployments/<network>/` (ignoring `.tmp` files) and sort filenames in **ascending code-unit (ASCII/UTF-16) lexicographic order**.
+- Because `safeTs` is fixed-width ISO-8601 UTC, lexicographic order is chronological (oldest to newest).
+- Ties with identical timestamps are broken deterministically by the `-<address>.json` suffix in lexicographic order.
+- Under sequential deployments, the final entry in this sorted list is the latest deployment. `listDeployments(deploymentsDir, network)` in `scripts/lib/deployment-record.js` implements this contract.
+
+**Recovering `latest` after a partial write (offline):**
+
+If a failure occurs after writing the immutable history record but before updating `deployments/<network>.json`, restore the `latest` pointer from persisted history with no network RPC:
+
+```bash
+node scripts/recover-latest.js <network>
 ```
 
 ### `scripts/register-pet.js`
