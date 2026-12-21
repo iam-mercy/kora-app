@@ -266,7 +266,8 @@ the escrow module means something different from a `3` from `KoraContract`.
 | 33 | `InputStringTooLong` | A string input exceeds its limit. |
 | 34 | `AdoptionNotExpired` | The adoption request has not expired yet. |
 | 35 | `TransferDisputed` | The transfer has an active dispute. |
-| 36 | `InvalidInput` | A function argument is invalid (e.g. pet_id is 0). |
+| 36 | `DisputeWindowElapsed` | The dispute window has elapsed. |
+| 37 | `InvalidInput` | A function argument is invalid (e.g. pet_id is 0 or empty rejection reason). |
 
 <!-- check-error-codes: enum=EscrowError file=stellar-contracts/contracts/pet-transfer-adoption/src/escrow.rs -->
 
