@@ -877,6 +877,34 @@ impl PetOwnershipContract {
         );
     }
 
+    /// Clear a per-species adoption waiting period override so it inherits the global config again.
+    /// Only callable by the admin stored during `set_adoption_config`.
+    pub fn clear_species_adoption_config(env: Env, species: String) {
+        let admin: Address = get_adoption_admin(&env);
+        admin.require_auth();
+
+        env.storage()
+            .persistent()
+            .remove(&DataKey::SpeciesAdoptionConfig(species));
+    }
+
+    /// Get the explicit per-species adoption waiting period override, if any.
+    /// Returns `Some(0)` when explicitly overridden to zero, and `None` when unset or cleared.
+    pub fn get_species_adoption_config(env: Env, species: String) -> Option<u32> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::SpeciesAdoptionConfig(species))
+    }
+
+    /// Resolve the effective adoption waiting period (in days) for `species`,
+    /// falling back to the global `AdoptionConfig.waiting_period_days` when no override is set.
+    pub fn get_effective_species_waiting_period(env: Env, species: String) -> u32 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::SpeciesAdoptionConfig(species))
+            .unwrap_or_else(|| Self::get_adoption_config(env).waiting_period_days)
+    }
+
     /// Sign an adoption agreement, entering the waiting period.
     /// Issue #247: Blocks adoption if there's an active (unresolved) custody dispute.
     /// Issue #246: Validates that organization address doesn't match owner or adopter.
@@ -1920,6 +1948,27 @@ impl PetOwnershipContract {
 
     pub fn get_ownership_history(env: Env, pet_id: u64) -> Vec<OwnershipRecord> {
         get_history(&env, pet_id)
+    }
+
+    /// Return a bounded page of ownership records for `pet_id` in chronological order.
+    /// Returns an empty vector when `offset` is at or past the end or `limit == 0`.
+    pub fn get_ownership_history_page(
+        env: Env,
+        pet_id: u64,
+        offset: u64,
+        limit: u32,
+    ) -> Vec<OwnershipRecord> {
+        let history = get_history(&env, pet_id);
+        let total = history.len() as u64;
+
+        if offset >= total || limit == 0 {
+            return Vec::new(&env);
+        }
+
+        let clamped_limit = limit.min(crate::MAX_PAGINATION_LIMIT);
+        let end = (offset + u64::from(clamped_limit)).min(total) as u32;
+
+        history.slice(offset as u32..end)
     }
 
     /// Get paginated list of pet IDs owned by an address.
