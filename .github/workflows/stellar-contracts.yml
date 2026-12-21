@@ -71,6 +71,7 @@ jobs:
         # Run from the workspace root and select both contracts explicitly.
         run: >-
           cargo tarpaulin
+          --locked
           -p kora-stellar -p pet_transfer_adoption
           --out Xml --timeout 300 --exclude-files 'tests/*'
           --output-dir stellar-contracts/coverage
@@ -114,7 +115,7 @@ jobs:
           components: clippy
       - name: Run clippy
         working-directory: stellar-contracts
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   stellar-contracts:
     runs-on: ubuntu-latest
@@ -138,7 +139,7 @@ jobs:
             ~/.cargo/bin/stellar
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-stellar-cli-${{ env.STELLAR_CLI_VERSION }}
+          key: ${{ runner.os }}-${{ runner.arch }}-stellar-cli-${{ env.STELLAR_CLI_VERSION }}
 
       - name: Install Stellar CLI
         # soroban-sdk 28 requires the contract to be built by `stellar contract
@@ -161,8 +162,8 @@ jobs:
       - name: Build contract Wasm (spec-shaken)
         working-directory: stellar-contracts
         run: |
-          stellar contract build --optimize=false
-          stellar contract build --optimize=false --manifest-path contracts/pet-transfer-adoption/Cargo.toml
+          stellar contract build --locked --optimize=false
+          stellar contract build --locked --optimize=false --manifest-path contracts/pet-transfer-adoption/Cargo.toml
 
       - name: Optimize Wasm (wasm-opt -Oz --mvp-features)
         run: |
@@ -219,7 +220,7 @@ jobs:
 
       - name: Test Stellar contracts
         working-directory: stellar-contracts
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Build pet transfer adoption contract
-        run: cargo build --manifest-path stellar-contracts/contracts/pet-transfer-adoption/Cargo.toml --target wasm32-unknown-unknown --release
+        run: cargo build --locked --manifest-path stellar-contracts/contracts/pet-transfer-adoption/Cargo.toml --target wasm32-unknown-unknown --release

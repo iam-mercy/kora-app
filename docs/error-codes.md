@@ -61,9 +61,16 @@ Additional languages can be added by admins using the `set_error_message` functi
 - Should be called once after contract deployment
 - Authorization is enforced by `batch_set_error_messages`, which it delegates to
 
-**`remove_error_message(admin: Address, error_code: u32, language: String)`**
+**`remove_error_message(admin: Address, error_code: u32, language: String) -> bool`**
 - Removes an error message for a specific error code and language
 - Used for cleanup or corrections
+- Returns `true` when a message existed and was deleted, `false` when the
+  `(error_code, language)` pair was already absent (no-op)
+- Emits `ErrorMessageRemoved` only for a real deletion, so indexers can
+  distinguish a removal from a repeated request targeting the same code and
+  language
+- Language membership accounting (per-language counts and the supported
+  language list) is adjusted only on a real deletion
 
 ---
 
@@ -266,7 +273,8 @@ the escrow module means something different from a `3` from `KoraContract`.
 | 33 | `InputStringTooLong` | A string input exceeds its limit. |
 | 34 | `AdoptionNotExpired` | The adoption request has not expired yet. |
 | 35 | `TransferDisputed` | The transfer has an active dispute. |
-| 36 | `InvalidInput` | A function argument is invalid (e.g. pet_id is 0). |
+| 36 | `DisputeWindowElapsed` | The dispute window has elapsed. |
+| 37 | `InvalidInput` | A function argument is invalid (e.g. pet_id is 0 or empty rejection reason). |
 
 <!-- check-error-codes: enum=EscrowError file=stellar-contracts/contracts/pet-transfer-adoption/src/escrow.rs -->
 
@@ -535,7 +543,7 @@ match client.try_add_medical_record(...) {
 | `set_error_message` | `admin: Address, error_code: u32, language: String, message: String` | None | Set single error message |
 | `batch_set_error_messages` | `admin: Address, messages: Vec<ErrorMessage>` | None | Set multiple error messages |
 | `initialize_error_messages` | `admin: Address` | None | Initialize default English and Spanish messages |
-| `remove_error_message` | `admin: Address, error_code: u32, language: String` | None | Remove error message |
+| `remove_error_message` | `admin: Address, error_code: u32, language: String` | `bool` | Remove error message; returns `true` for a real deletion and `false` for a no-op |
 
 ---
 
@@ -552,7 +560,7 @@ match client.try_add_medical_record(...) {
 **Data:** `count` (number of messages set)
 
 ### ErrorMessageRemoved
-**Emitted when:** An error message is removed  
+**Emitted when:** An error message that exists is removed; a removal request for an already-absent `(error_code, language)` pair is a no-op and emits nothing  
 **Topics:** `("ErrorMessageRemoved", error_code)`  
 **Data:** `language`
 

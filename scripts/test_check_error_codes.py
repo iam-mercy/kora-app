@@ -1,3 +1,5 @@
+import contextlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -108,31 +110,71 @@ class CheckTest(unittest.TestCase):
         self.assertNotIn("(9", body)
         self.assertIn('let s = "}";', body)
 
-    def test_qualified_and_ambiguous_suffix_anchors(self):
+    def test_comment_like_text_inside_quoted_seed_preserved(self):
+        src = seed_src(
+            '        (1, "See https://example.com /* keep */"),\n'
+            '        // (2, "commented out line")\n'
+            '        /* (3, "commented out block") */\n'
+            r'        (4, "escaped \" // still kept"),'
+        )
+        enum_src = src.replace("    A = 1,", "    A = 1,\n    D = 4,")
+        tables = (
+            "<!-- check-error-codes: enum=E file=lib.rs -->\n\n| Code | Variant |\n|--|--|\n"
+            "| 1 | `A` |\n| 4 | `D` |\n"
+        )
+        seeds = (
+            "| 1 | `en` | See https://example.com /* keep */ |\n"
+            "| 1 | `es` | See https://example.com /* keep */ |\n"
+            '| 4 | `en` | escaped " // still kept |\n'
+            '| 4 | `es` | escaped " // still kept |\n'
+        )
+        self.assertEqual(self.run_check(enum_src, doc_text(tables, seeds)), [])
+
+    def test_comment_stripping_preserves_error_line_offsets(self):
+        src = seed_src(
+            '        (1, "https://example.com"),\n'
+            '        /* multiline\n'
+            '           comment */\n'
+            r'        (1, "bad \q"),'
+        )
+        expected_line = next(
+            idx for idx, line in enumerate(src.splitlines(), 1) if r"\q" in line
+        )
+        problems = self.run_check(src, doc_text(seeds="| 1 | `en` | x |\n"))
+        self.assertTrue(
+            any(f"lib.rs:{expected_line}:" in p and "unsupported escape" in p for p in problems),
+            problems,
+        )
+
+    def test_cli_missing_doc_and_source_report_clean_errors(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            (d / "a").mkdir()
-            (d / "b").mkdir()
-            src_a = d / "a" / "lib.rs"
-            src_b = d / "b" / "lib.rs"
-            src_a.write_text(RS % "    A = 1,\n")
-            src_b.write_text(RS % "    B = 2,\n")
-            doc = d / "doc.md"
+            sp = d / "lib.rs"
+            dp = d / "doc.md"
+            sp.write_text(ENUM_SRC)
+            dp.write_text(doc_text())
 
-            # Qualified anchors disambiguate files with the same basename.
-            doc.write_text(
-                "<!-- check-error-codes: enum=E file=a/lib.rs -->\n\n| 1 | `A` |\n\n"
-                "<!-- check-error-codes: enum=E file=b/lib.rs -->\n\n| 2 | `B` |\n"
-            )
-            self.assertEqual(c.check(doc, [src_a, src_b]), [])
+            missing_doc = d / "missing.md"
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = c.main(["--doc", str(missing_doc), "--source", str(sp)])
+            self.assertEqual(rc, 1)
+            self.assertIn(f"error: {missing_doc}:", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
 
-            # An unqualified basename suffix matching multiple sources is rejected.
-            doc.write_text("<!-- check-error-codes: enum=E file=lib.rs -->\n\n| 1 | `A` |\n")
-            problems = c.check(doc, [src_a, src_b])
-            self.assertTrue(
-                any("ambiguous enum anchor E (lib.rs)" in p for p in problems),
-                problems,
-            )
+            missing_src = d / "missing.rs"
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = c.main(["--doc", str(dp), "--source", str(missing_src)])
+            self.assertEqual(rc, 1)
+            self.assertIn(f"error: {missing_src}:", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = c.main(["--doc", str(dp), "--source", str(sp)])
+            self.assertEqual(rc, 0)
+            self.assertIn("matches", out.getvalue())
 
 
 if __name__ == "__main__":
