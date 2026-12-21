@@ -2632,6 +2632,16 @@ pub struct PetUnarchivedEvent {
     pub timestamp: u64,
 }
 
+/// Emitted when a breed metadata entry is deleted via delete_breed_metadata
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BreedMetadataDeletedEvent {
+    pub version: u32,
+    pub breed_id: String,
+    pub deleted_by: Address,
+    pub timestamp: u64,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MedicalRecordAddedEvent {
@@ -13792,9 +13802,19 @@ impl KoraContract {
             env.panic_with_error(ContractError::NotAnAdmin);
         }
 
-        env.storage()
-            .instance()
-            .remove(&DataKey::BreedMetadata(breed_id));
+        let key = DataKey::BreedMetadata(breed_id.clone());
+        if env.storage().instance().has(&key) {
+            env.storage().instance().remove(&key);
+            env.events().publish(
+                (Symbol::new(&env, "BreedMetadataDeleted"), breed_id.clone()),
+                BreedMetadataDeletedEvent {
+                    version: EVENT_SCHEMA_VERSION,
+                    breed_id,
+                    deleted_by: admin,
+                    timestamp: env.ledger().timestamp(),
+                },
+            );
+        }
     }
 
     pub fn get_pet_age_with_lifespan(env: Env, pet_id: u64) -> PetAge {

@@ -304,19 +304,49 @@ def check(
         problems.append("no #[contracterror] enums found in the contract sources")
         return problems
 
-    matched = set()
+    enum_anchors: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for key, (line, _) in sorted(tables.items(), key=lambda item: item[1][0]):
+        name, anchor_file = key
+        if key in enums:
+            target = key
+        else:
+            candidates = sorted(
+                k for k in enums if k[0] == name and _same_file(anchor_file, k[1])
+            )
+            if not candidates:
+                problems.append(f"{doc.name}:{line}: no enum {name} found in {anchor_file}")
+                continue
+            if len(candidates) > 1:
+                matches = ", ".join(file for _, file in candidates)
+                problems.append(
+                    f"{doc.name}:{line}: ambiguous enum anchor {name} ({anchor_file}); "
+                    f"matches {matches}"
+                )
+                continue
+            target = candidates[0]
+        enum_anchors.setdefault(target, []).append(key)
+
     for (name, file), pairs in sorted(enums.items()):
         for problem in find_duplicates(pairs):
             problems.append(f"{name} in {file}: {problem} in the contract source")
 
-        key = next(
-            (k for k in tables if k[0] == name and _same_file(k[1], file)), None
-        )
-        if key is None:
+        anchors = enum_anchors.get((name, file), [])
+        if not anchors:
             problems.append(f"{doc.name} has no anchor for {name} ({file})")
             continue
 
-        matched.add(key)
+        if (name, file) in anchors:
+            key = (name, file)
+        else:
+            key = anchors[0]
+        for extra in anchors:
+            if extra != key:
+                line, _ = tables[extra]
+                problems.append(
+                    f"{doc.name}:{line}: duplicate enum anchor for {name} ({file}); "
+                    f"already anchored by {key[1]}"
+                )
+
         _, rows = tables[key]
         for problem in find_duplicates(rows):
             problems.append(f"{name} table in {doc.name}: {problem}")
@@ -333,10 +363,6 @@ def check(
                 )
         for code in sorted(set(documented) - {code for code, _ in pairs}):
             problems.append(f"{name} code {code} is documented but not in the contract")
-
-    for name, file in sorted(tables.keys() - matched):
-        line, _ = tables[(name, file)]
-        problems.append(f"{doc.name}:{line}: no enum {name} found in {file}")
 
     if doc_seeds is not None:
         src_seeds = seeded_messages(seed_source, problems)
