@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Pull request template (`.github/PULL_REQUEST_TEMPLATE.md`) to standardize contributor submissions
+- `get_cross_chain_address` read-only getter exposing forward cross-chain identity resolution (`(pet_id, chain_name) -> external address`) to complement the existing reverse-only `resolve_cross_chain` API, with the exact chain-name matching rule documented in `docs/api.md` (Issue #609)
 
 ## [0.1.0] - 2024-XX-XX
 

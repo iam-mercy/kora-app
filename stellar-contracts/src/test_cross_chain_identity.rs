@@ -261,4 +261,119 @@ mod test_cross_chain_identity {
             &address_b,
         );
     }
+
+    /// Issue #609: the forward mapping is exposed through the read-only
+    /// `get_cross_chain_address` getter, and it agrees with the reverse
+    /// mapping written by `resolve_cross_chain` for every registered chain.
+    #[test]
+    fn test_forward_resolution_matches_reverse_for_two_chains() {
+        let (env, client, pet_id, owner) = setup();
+
+        let chain_a = String::from_str(&env, "ethereum");
+        let chain_b = String::from_str(&env, "polygon");
+        let address_a = String::from_str(&env, "0xabc123");
+        let address_b = String::from_str(&env, "0xpoly789");
+
+        assert!(client.register_cross_chain_id(
+            &pet_id,
+            &owner,
+            &chain_a,
+            &address_a,
+        ));
+        assert!(client.register_cross_chain_id(
+            &pet_id,
+            &owner,
+            &chain_b,
+            &address_b,
+        ));
+
+        // Forward direction: pet + chain resolves to the registered address.
+        let forward_a = client
+            .get_cross_chain_address(&pet_id, &chain_a)
+            .expect("forward lookup on ethereum should resolve");
+        assert_eq!(forward_a, address_a);
+
+        let forward_b = client
+            .get_cross_chain_address(&pet_id, &chain_b)
+            .expect("forward lookup on polygon should resolve");
+        assert_eq!(forward_b, address_b);
+
+        // Reverse direction resolves back to the same pet for both chains.
+        let reverse_a = client
+            .resolve_cross_chain(&chain_a, &forward_a)
+            .expect("reverse lookup on ethereum should resolve");
+        assert_eq!(reverse_a, pet_id);
+        let reverse_b = client
+            .resolve_cross_chain(&chain_b, &forward_b)
+            .expect("reverse lookup on polygon should resolve");
+        assert_eq!(reverse_b, pet_id);
+
+        // Cross-checking the two chains yields nothing: each chain's mapping
+        // is independent.
+        assert_eq!(client.get_cross_chain_address(&pet_id, &chain_a), forward_a);
+        assert_ne!(client.get_cross_chain_address(&pet_id, &chain_b), forward_a);
+    }
+
+    /// Issue #609: an absent forward mapping is reported explicitly as `None`
+    /// — for an unknown chain, an unregistered pet, and a chain name whose
+    /// casing does not byte-for-byte match the registered name.
+    #[test]
+    fn test_forward_resolution_absent_for_unknown_chain_and_pet() {
+        let (env, client, pet_id, owner) = setup();
+
+        let chain_id = String::from_str(&env, "ethereum");
+        let external_id = String::from_str(&env, "0xabc123");
+
+        assert!(client.register_cross_chain_id(
+            &pet_id,
+            &owner,
+            &chain_id,
+            &external_id,
+        ));
+
+        // Unknown chain for this pet.
+        let unknown_chain = String::from_str(&env, "solana");
+        assert_eq!(client.get_cross_chain_address(&pet_id, &unknown_chain), None);
+
+        // Unknown pet: no forward mapping exists at all.
+        assert_eq!(client.get_cross_chain_address(&99999u64, &chain_id), None);
+
+        // Case-sensitive matching: a differently-cased chain name does not
+        // match the stored key.
+        let differently_cased = String::from_str(&env, "Ethereum");
+        assert_eq!(client.get_cross_chain_address(&pet_id, &differently_cased), None);
+    }
+
+    /// Issue #609 + #608: replacing an identity updates the forward mapping,
+    /// so the getter always returns the current external address.
+    #[test]
+    fn test_forward_resolution_follows_replacement() {
+        let (env, client, pet_id, owner) = setup();
+
+        let chain_id = String::from_str(&env, "ethereum");
+        let old_address = String::from_str(&env, "0xabc123");
+        let new_address = String::from_str(&env, "0xdef456");
+
+        assert!(client.register_cross_chain_id(
+            &pet_id,
+            &owner,
+            &chain_id,
+            &old_address,
+        ));
+        assert_eq!(
+            client.get_cross_chain_address(&pet_id, &chain_id),
+            Some(old_address)
+        );
+
+        assert!(client.register_cross_chain_id(
+            &pet_id,
+            &owner,
+            &chain_id,
+            &new_address,
+        ));
+        assert_eq!(
+            client.get_cross_chain_address(&pet_id, &chain_id),
+            Some(new_address)
+        );
+    }
 }

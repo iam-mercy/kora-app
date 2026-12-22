@@ -44,6 +44,8 @@ The following functions are guaranteed to have no side effects. They do not writ
 | `get_access_logs` | Returns access logs for a pet (owner/admin only) |
 | `take_statistics_snapshot` | Captures and returns a statistics snapshot (counts, totals) |
 | `export_access_log` | Exports the access log for a pet (owner/admin only) |
+| `resolve_cross_chain` | Reverse cross-chain lookup: `(chain, address) -> pet ID`, `None` when unknown |
+| `get_cross_chain_address` | Forward cross-chain lookup: `(pet ID, chain) -> external address`, `None` when absent |
 
 > **Audit note:** All `log_access` (storage write) calls were removed from the above functions. Write functions (`add_medical_record`, `update_pet_profile`, `grant_access`, `revoke_access`, `add_attachment`, etc.) retain their access log writes.
 
@@ -80,6 +82,42 @@ if count == 0 && client.get_pet_data(&pet_id).is_none() {
 | `book_grooming_slot` | Books a grooming appointment slot for a pet |
 | `rate_groomer` | Records a rating for a groomer after a completed appointment |
 | `set_nutrition_version` | Sets the nutrition plan version for a pet |
+
+## Cross-chain identity resolution
+
+Cross-chain identity mappings are registered with `register_cross_chain_id`
+(owner-only write) and are readable in both directions:
+
+| Function | Direction | Input | Output |
+|---|---|---|---|
+| `resolve_cross_chain` | Reverse | chain name + external address | `Option<u64>` pet ID |
+| `get_cross_chain_address` | Forward | pet ID + chain name | `Option<String>` external address |
+
+Both are pure reads with an explicit absent result: `None` means the mapping
+does not exist (unknown chain for that pet, replaced address, or unknown pet ID
+in the forward direction), never a panic.
+
+### Chain-name matching rule
+
+Chain names are matched by exact byte-for-byte comparison of the stored
+`String`:
+
+- Matching is **case-sensitive**: `"Ethereum"` and `"ethereum"` are distinct
+  chains; neither resolves the other's mappings.
+- No **trimming** or whitespace normalization is applied on registration or
+  lookup.
+- No **aliasing or canonicalization** is performed (there is no mapping from
+  common aliases like `"eth"` to `"ethereum"`); callers must pass exactly the
+  string used at registration.
+- No **prefix or partial** matching occurs; the entire byte sequence must be
+  equal.
+- Registration only accepts names of 1–32 bytes, so longer names can never
+  match a stored key and always return `None`.
+
+Replacement semantics (Issue #608) apply symmetrically: registering a new
+address for the same `(pet, chain)` pair overwrites the forward mapping and
+retires the replaced address from the reverse mapping, so both getters return
+the current identity and report `None` for replaced addresses.
 
 ## Medical record retrieval authorization
 

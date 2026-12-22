@@ -16134,6 +16134,11 @@ impl KoraContract {
     /// # Events
     /// Emits `CrossChainIdentityRegistered` on success.
     ///
+    /// # Read-back
+    /// The forward mapping written by this function is readable through
+    /// `get_cross_chain_address(pet_id, chain_name)`; the reverse mapping is
+    /// readable through `resolve_cross_chain(chain_name, external_address)`.
+    ///
     /// # Errors
     /// * `ContractError::InputTooLong`  – a string exceeds its maximum length.
     /// * `ContractError::InvalidInput`  – an empty string was supplied, or the (chain, address) pair is already registered.
@@ -16221,6 +16226,11 @@ impl KoraContract {
 
     /// Resolves an external chain identity back to a Kora pet ID.
     ///
+    /// Chain-name matching rule: `chain_name` is compared byte-for-byte
+    /// against the chain name supplied at registration time. Matching is exact
+    /// and case-sensitive — no trimming, lowercasing, aliasing, or prefix
+    /// matching is performed. See `get_cross_chain_address` for the full rule.
+    ///
     /// Returns `Some(pet_id)` if the `(chain_name, external_address)` pair has
     /// been registered, or `None` if it is unknown. Addresses that were
     /// replaced by a newer registration for the same pet and chain are retired
@@ -16233,6 +16243,54 @@ impl KoraContract {
         env.storage()
             .instance()
             .get::<CrossChainKey, u64>(&CrossChainKey::ChainLookup((chain_name, external_address)))
+    }
+
+    /// Forward resolution: returns the external address currently registered for
+    /// a Kora pet on a given chain (Issue #609).
+    ///
+    /// This is the read-only counterpart of `resolve_cross_chain`. Registration
+    /// writes two entries: a forward key `(pet_id, chain_name) -> address`
+    /// (`CrossChainKey::KoraMapping`) and a reverse key
+    /// `(chain_name, external_address) -> pet_id`
+    /// (`CrossChainKey::ChainLookup`). Until now only the reverse direction was
+    /// exposed. This getter exposes the forward mapping so clients can start
+    /// from a Kora pet ID and read back the pet's current on-chain identity for
+    /// a chain.
+    ///
+    /// # Chain-name matching rule
+    /// The `chain_name` argument is compared byte-for-byte against the chain
+    /// name supplied to `register_cross_chain_id`. The comparison is:
+    ///
+    /// * **exact** — every byte must match; no prefix, suffix, or substring
+    ///   matching;
+    /// * **case-sensitive** — `"Ethereum"` and `"ethereum"` are different
+    ///   chains and never resolve to each other's mappings;
+    /// * **unnormalized** — no trimming, lowercasing, or canonical aliasing is
+    ///   applied on either lookup or registration; callers must pass the
+    ///   identical string they registered;
+    /// * **bounded by registration validation** — only names of 1–32 bytes are
+    ///   ever stored, so a longer name can never match a stored key.
+    ///
+    /// # Absent result
+    /// Returns `None` when there is no current mapping for the
+    /// `(pet_id, chain_name)` pair: the pet never registered an identity on
+    /// that chain, the pet's mapping on that chain does not exist, or the
+    /// `pet_id` itself is unknown. The absence of a mapping is explicit and is
+    /// not an error; callers distinguish "no identity on this chain" from a
+    /// panic-inducing condition by inspecting the `Option`.
+    ///
+    /// Replacement semantics (Issue #608) are reflected here: registering a new
+    /// address for the same `(pet, chain)` pair overwrites the forward mapping,
+    /// so this getter always returns the current address, and the previously
+    /// returned address is retired from both directions.
+    pub fn get_cross_chain_address(
+        env: Env,
+        pet_id: u64,
+        chain_name: String,
+    ) -> Option<String> {
+        env.storage()
+            .instance()
+            .get::<CrossChainKey, String>(&CrossChainKey::KoraMapping((pet_id, chain_name)))
     }
 
 } // end impl KoraContract
